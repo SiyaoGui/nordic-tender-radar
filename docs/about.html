@@ -93,7 +93,7 @@ footer p{margin:0 0 6px;max-width:760px}
 <p>We answer within one working day.</p>
 </div></main>
 <footer><div class=w>
-<p>Updated 29 November 2026. Notices come from TED, the EU's official journal for public procurement (&copy; European Union, reused under the Commission's open data policy). Read the official notice before you bid.</p>
+<p>Updated 30 November 2026. Notices come from TED, the EU's official journal for public procurement (&copy; European Union, reused under the Commission's open data policy). Read the official notice before you bid.</p>
 <p>Tendernord, Copenhagen, Denmark &middot; <a href="mailto:alicesnack0225@gmail.com">alicesnack0225@gmail.com</a> &middot; Tendernord is independent and is not part of the EU or any public authority.</p>
 </div></footer>
 <script>
@@ -105,7 +105,7 @@ footer p{margin:0 0 6px;max-width:760px}
  var data=null,shown=60,today=list.getAttribute('data-today');
  var names=JSON.parse(list.getAttribute('data-countries'));
  function days(d){return Math.round((Date.parse(d)-Date.parse(today))/864e5);}
- function money(v,u){if(!v)return '';var s=v>=1e6?(v/1e6).toFixed(1)+'M':v>=1e3?Math.round(v/1e3)+'k':String(v);return s+' '+(u||'');}
+ function money(v,u){if(!v)return '';var s=v>=999950000?(v/1e9).toFixed(1)+'bn':v>=999500?(v/1e6).toFixed(1)+'M':v>=1e3?Math.round(v/1e3)+'k':String(v);return s+' '+(u||'');}
  function esc(s){return String(s||'').replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
  function row(t){var n=days(t.d);var soon=n<=7?' soon':'';
   return '<li class="item"><div><a class="ttl" target="_blank" rel="noopener" href="https://ted.europa.eu/en/notice/-/detail/'+esc(t.id)+'">'+esc(t.t)+'</a>'+
@@ -134,7 +134,7 @@ footer p{margin:0 0 6px;max-width:760px}
  var q=document.getElementById('q'),fc=document.getElementById('fc'),fs=document.getElementById('fs'),so=document.getElementById('so');
  var cnt=document.getElementById('count'),more=document.getElementById('more');
  var data=null,shown=60,names=JSON.parse(list.getAttribute('data-countries'));
- function money(v,u){if(!v)return '';var s=v>=1e6?(v/1e6).toFixed(1)+'M':v>=1e3?Math.round(v/1e3)+'k':String(v);return s+' '+(u||'');}
+ function money(v,u){if(!v)return '';var s=v>=999950000?(v/1e9).toFixed(1)+'bn':v>=999500?(v/1e6).toFixed(1)+'M':v>=1e3?Math.round(v/1e3)+'k':String(v);return s+' '+(u||'');}
  function esc(s){return String(s||'').replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
  function row(a){var bids=a.k?(a.k+(a.k===1?' bid':' bids')):'bids not stated';
   return '<li class="item aw"><div><a class="ttl" target="_blank" rel="noopener" href="https://ted.europa.eu/en/notice/-/detail/'+esc(a.id)+'">'+esc(a.t)+'</a>'+
