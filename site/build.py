@@ -347,7 +347,7 @@ JS = """
  var data=null,shown=60,today=list.getAttribute('data-today');
  var names=JSON.parse(list.getAttribute('data-countries'));
  function days(d){return Math.round((Date.parse(d)-Date.parse(today))/864e5);}
- function money(v,u){if(!v)return '';var s=v>=1e6?(v/1e6).toFixed(1)+'M':v>=1e3?Math.round(v/1e3)+'k':String(v);return s+' '+(u||'');}
+ function money(v,u){if(!v)return '';var s=v>=999950000?(v/1e9).toFixed(1)+'bn':v>=999500?(v/1e6).toFixed(1)+'M':v>=1e3?Math.round(v/1e3)+'k':String(v);return s+' '+(u||'');}
  function esc(s){return String(s||'').replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
  function row(t){var n=days(t.d);var soon=n<=7?' soon':'';
   return '<li class="item"><div><a class="ttl" target="_blank" rel="noopener" href="https://ted.europa.eu/en/notice/-/detail/'+esc(t.id)+'">'+esc(t.t)+'</a>'+
@@ -376,7 +376,7 @@ JS = """
  var q=document.getElementById('q'),fc=document.getElementById('fc'),fs=document.getElementById('fs'),so=document.getElementById('so');
  var cnt=document.getElementById('count'),more=document.getElementById('more');
  var data=null,shown=60,names=JSON.parse(list.getAttribute('data-countries'));
- function money(v,u){if(!v)return '';var s=v>=1e6?(v/1e6).toFixed(1)+'M':v>=1e3?Math.round(v/1e3)+'k':String(v);return s+' '+(u||'');}
+ function money(v,u){if(!v)return '';var s=v>=999950000?(v/1e9).toFixed(1)+'bn':v>=999500?(v/1e6).toFixed(1)+'M':v>=1e3?Math.round(v/1e3)+'k':String(v);return s+' '+(u||'');}
  function esc(s){return String(s||'').replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
  function row(a){var bids=a.k?(a.k+(a.k===1?' bid':' bids')):'bids not stated';
   return '<li class="item aw"><div><a class="ttl" target="_blank" rel="noopener" href="https://ted.europa.eu/en/notice/-/detail/'+esc(a.id)+'">'+esc(a.t)+'</a>'+
@@ -408,7 +408,12 @@ def esc(s) -> str:
 def money(v, u) -> str:
     if not v:
         return ""
-    s = f"{v/1e6:.1f}M" if v >= 1e6 else (f"{round(v/1e3)}k" if v >= 1e3 else str(v))
+    if v >= 999_950_000:
+        s = f"{v/1e9:.1f}bn"
+    elif v >= 999_500:
+        s = f"{v/1e6:.1f}M"
+    else:
+        s = f"{round(v/1e3)}k" if v >= 1e3 else str(v)
     return f"{s} {u}".strip()
 
 
