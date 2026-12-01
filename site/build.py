@@ -517,7 +517,37 @@ def supplier_key(name: str) -> str:
     return key
 
 
-def page(title: str, desc: str, body: str, path: str, today: dt.date, active: str = "") -> str:
+ORG_LD = {"@type": "Organization", "@id": f"{SITE_URL}/#org", "name": BRAND, "url": f"{SITE_URL}/", "email": CONTACT_EMAIL,
+          "description": "Public contract intelligence for suppliers bidding in the Nordic countries, built from TED award notices.",
+          "address": {"@type": "PostalAddress", "addressLocality": "Copenhagen", "addressCountry": "DK"}}
+
+
+def structured_data(title: str, desc: str, path: str, canonical: str, article: dict | None) -> str:
+    """schema.org JSON-LD for one page: the organisation and site on the home page, an Article on
+    Insights articles, and a breadcrumb trail on every page below the home page."""
+    name = title.rsplit(" | ", 1)[0]
+    graph = []
+    if path == "index.html":
+        graph += [ORG_LD, {"@type": "WebSite", "@id": f"{SITE_URL}/#site", "name": BRAND, "url": f"{SITE_URL}/",
+                           "description": desc, "inLanguage": "en", "publisher": {"@id": ORG_LD["@id"]}}]
+    else:
+        trail = [("Home", f"{SITE_URL}/")]
+        if article:
+            trail.append(("Insights", f"{SITE_URL}/insights.html"))
+        trail.append((name, canonical))
+        graph.append({"@type": "BreadcrumbList", "itemListElement": [
+            {"@type": "ListItem", "position": i, "name": n, "item": u} for i, (n, u) in enumerate(trail, 1)]})
+    if article:
+        published = dt.datetime.strptime(article["date"], "%d %B %Y").date().isoformat()
+        graph.append({"@type": "Article", "headline": name, "description": desc, "datePublished": published,
+                      "dateModified": published, "inLanguage": "en", "mainEntityOfPage": canonical,
+                      "author": ORG_LD, "publisher": ORG_LD,
+                      "isBasedOn": "https://ted.europa.eu/"})
+    data = json.dumps({"@context": "https://schema.org", "@graph": graph}, ensure_ascii=False, separators=(",", ":"))
+    return '<script type="application/ld+json">' + data.replace("</", "<\\/") + "</script>"
+
+
+def page(title: str, desc: str, body: str, path: str, today: dt.date, active: str = "", article: dict | None = None) -> str:
     canonical = f"{SITE_URL}/{path}" if path != "index.html" else f"{SITE_URL}/"
     nav = "".join(
         f"<a href='{href}'{' aria-current=page' if key == active else ''}>{label}</a>"
@@ -531,7 +561,9 @@ def page(title: str, desc: str, body: str, path: str, today: dt.date, active: st
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{esc(title)}</title><meta name="description" content="{esc(desc)}">
 <link rel="canonical" href="{canonical}"><meta property="og:title" content="{esc(title)}">
-<meta property="og:description" content="{esc(desc)}"><meta property="og:type" content="website">
+<meta property="og:description" content="{esc(desc)}"><meta property="og:type" content="{'article' if article else 'website'}">
+<meta property="og:url" content="{canonical}"><meta property="og:site_name" content="{BRAND}">
+{structured_data(title, desc, path, canonical, article)}
 <style>{CSS}</style></head><body>
 <header class=mast><div class=w><a class=logo href="index.html">{BRAND}<small>Nordic public contract intelligence</small></a><nav>{nav}</nav></div></header>
 <div class=sub><div class=w><span>Open tenders by country and sector:</span>{sub}</div></div>
@@ -693,8 +725,9 @@ def build(notices: list[dict], out: Path, today: dt.date, award_notices: list[di
                                    body, f"{slug}.html", today, "tenders"))
 
     # ---- insights (articles live in insights.py)
+    articles = {f"{a['slug']}.html": a for a in insights.ARTICLES}
     for name, title, desc, body in insights.pages(BRAND):
-        write(name, page(title, desc, body + request_box, name, today, "insights"))
+        write(name, page(title, desc, body + request_box, name, today, "insights", articles.get(name)))
 
     # ---- pricing
     pricing = f"""<div class=prose>
