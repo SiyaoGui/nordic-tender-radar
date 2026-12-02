@@ -396,7 +396,9 @@ JS = """
  }
  [q,fc,fs,so].forEach(function(el){el.addEventListener(el===q?'input':'change',function(){shown=60;apply();});});
  more.addEventListener('click',function(){shown+=60;apply();});
- fetch(list.getAttribute('data-src')).then(function(r){return r.json();}).then(function(j){data=j;apply();}).catch(function(){});
+ fetch(list.getAttribute('data-src')).then(function(r){return r.json();}).then(function(j){data=j;
+  var p=new URLSearchParams(location.search);if(p.get('country')){fc.value=p.get('country');} if(p.get('sector')){fs.value=p.get('sector');}
+  apply();}).catch(function(){});
 })();
 """
 
@@ -508,6 +510,18 @@ def sample_table(rows) -> str:
     return ("<div class=tw><table class=file><thead><tr><th>Buyer and contract</th><th>Awarded to</th><th class=num>Award value</th>"
             "<th class=num>Bids</th><th>Term</th><th>TED notice</th></tr></thead>"
             f"<tbody>{body}</tbody></table></div>")
+
+
+def links(pairs) -> str:
+    return ", ".join(f"<a href='{href}'>{esc(label)}</a>" for href, label in pairs)
+
+
+def awards_line(n: int, what: str, query: str) -> str:
+    """One line under the lede of a sector or country page, linking to the matching recent awards."""
+    if not n:
+        return ""
+    return (f"<p>Awarded in the last {DAYS} days: <a href='awards.html?{query}'>"
+            f"{n} contract{'' if n == 1 else 's'} {esc(what)}</a>. Each names the winning supplier.</p>")
 
 
 def supplier_key(name: str) -> str:
@@ -708,7 +722,13 @@ def build(notices: list[dict], out: Path, today: dt.date, award_notices: list[di
         body = (f"<h1>Open public tenders in {name}</h1>"
                 f"<p class=lede>{len(lst)} calls for tender from public buyers in {name} ({local}) that still accept bids, "
                 f"published on TED in the last {DAYS} days. Bidding on one of them? "
-                f"<a href='competitor-file.html'>See who won it last time</a>.</p>" + listing(lst, today, {"c": iso}))
+                f"<a href='competitor-file.html'>See who won it last time</a>.</p>"
+                + awards_line(sum(1 for a in awards if a["n"] == iso), f"in {name}", f"country={iso}")
+                + listing(lst, today, {"c": iso})
+                + "<p class=note>Open tenders by sector, all Nordic countries: "
+                + links((f"{s}.html", n) for s, n, _ in SECTORS if any(s in t["s"] for t in lst)) + "</p>"
+                + "<p class=note>Other countries: "
+                + links((f"{s}.html", n) for s, n, _, _ in COUNTRIES if s != slug) + "</p>")
         write(f"{slug}.html", page(f"Public tenders in {name}: {len(lst)} open | {BRAND}",
                                    f"{len(lst)} open public tenders in {name} from TED, with buyer, deadline and value. Updated every morning.",
                                    body, f"{slug}.html", today, "tenders"))
@@ -719,14 +739,19 @@ def build(notices: list[dict], out: Path, today: dt.date, award_notices: list[di
                 f"<p class=lede>{len(lst)} open calls for tender in {name.lower()} from Nordic public buyers. "
                 f"The sector is matched on the CPV codes the buyer chose, so check the notice for the exact scope. "
                 f"Bidding on one of them? <a href='competitor-file.html'>See who won it last time</a>.</p>"
-                + listing(lst, today, {"s": slug}))
+                + awards_line(sum(1 for a in awards if slug in a["s"]), f"in {name.lower()}", f"sector={slug}")
+                + "".join(f"<p>Report: <a href='{a['slug']}.html'>{esc(a['title'])}</a></p>"
+                          for a in insights.ARTICLES if slug in a.get("sectors", ()))
+                + listing(lst, today, {"s": slug})
+                + "<p class=note>Other sectors: " + links((f"{s}.html", n) for s, n, _ in SECTORS if s != slug) + "</p>"
+                + "<p class=note>By country: " + links((f"{s}.html", n) for s, n, _, _ in COUNTRIES) + "</p>")
         write(f"{slug}.html", page(f"{name} tenders in the Nordics: {len(lst)} open | {BRAND}",
                                    f"{len(lst)} open public tenders in {name.lower()} in Denmark, Sweden, Norway, Finland and Iceland. Updated every morning.",
                                    body, f"{slug}.html", today, "tenders"))
 
     # ---- insights (articles live in insights.py)
     articles = {f"{a['slug']}.html": a for a in insights.ARTICLES}
-    for name, title, desc, body in insights.pages(BRAND):
+    for name, title, desc, body in insights.pages(BRAND, {slug: name for slug, name, _ in SECTORS}):
         write(name, page(title, desc, body + request_box, name, today, "insights", articles.get(name)))
 
     # ---- pricing
