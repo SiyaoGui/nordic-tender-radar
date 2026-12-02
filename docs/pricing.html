@@ -96,7 +96,7 @@ footer p{margin:0 0 6px;max-width:760px}
 <p>If you want the raw notices as a spreadsheet or an API feed, see <a href="alerts.html">alerts and API</a>.</p>
 </div></main>
 <footer><div class=w>
-<p>Updated 01 December 2026. Notices come from TED, the EU's official journal for public procurement (&copy; European Union, reused under the Commission's open data policy). Read the official notice before you bid.</p>
+<p>Updated 02 December 2026. Notices come from TED, the EU's official journal for public procurement (&copy; European Union, reused under the Commission's open data policy). Read the official notice before you bid.</p>
 <p>Tendernord, Copenhagen, Denmark &middot; <a href="mailto:alicesnack0225@gmail.com">alicesnack0225@gmail.com</a> &middot; Tendernord is independent and is not part of the EU or any public authority.</p>
 </div></footer>
 <script>
@@ -157,7 +157,9 @@ footer p{margin:0 0 6px;max-width:760px}
  }
  [q,fc,fs,so].forEach(function(el){el.addEventListener(el===q?'input':'change',function(){shown=60;apply();});});
  more.addEventListener('click',function(){shown+=60;apply();});
- fetch(list.getAttribute('data-src')).then(function(r){return r.json();}).then(function(j){data=j;apply();}).catch(function(){});
+ fetch(list.getAttribute('data-src')).then(function(r){return r.json();}).then(function(j){data=j;
+  var p=new URLSearchParams(location.search);if(p.get('country')){fc.value=p.get('country');} if(p.get('sector')){fs.value=p.get('sector');}
+  apply();}).catch(function(){});
 })();
 </script>
 </body></html>
