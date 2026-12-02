@@ -34,6 +34,7 @@ CLEANING_NOV_2026 = [
 ARTICLES = [
     {
         "slug": "insights-cleaning-awards-november-2026",
+        "sectors": ["cleaning-facility"],
         "date": "27 November 2026",
         "title": "Who won public cleaning contracts in the Nordics, November 2026",
         "desc": "17 public cleaning contracts awarded in Sweden, Finland, Denmark and Norway in November 2026: "
@@ -87,15 +88,17 @@ def table(rows) -> str:
             f"<tbody>{body}</tbody></table></div>")
 
 
-def article_body(a: dict) -> str:
+def article_body(a: dict, sector_names: dict | None = None) -> str:
     paras = lambda ps: "".join(f"<p>{esc(p)}</p>" for p in ps)
+    trade = ", ".join(f"<a href='{s}.html'>{esc(n)}</a>" for s, n in (sector_names or {}).items() if s in a.get("sectors", ()))
+    trade = f"<p>Open tenders in this trade: {trade}.</p>" if trade else ""
     sections = "".join(f"<h2>{esc(h)}</h2>{paras(ps)}" for h, ps in a["sections"])
     return (f"<p class=note style='margin:26px 0 -18px'><a href='insights.html'>Insights</a> &middot; {esc(a['date'])}</p>"
             f"<h1>{esc(a['title'])}</h1><p class=lede>{esc(a['lede'])}</p>"
             f"<div class=prose>{paras(a['intro'])}</div>"
             + table(a["rows"]) +
             f"<p class=note>{esc(a['note'])}</p>"
-            f"<div class=prose>{sections}"
+            f"<div class=prose>{sections}{trade}"
             "<p>The last 30 days of awards in every trade are in <a href='awards.html'>recent awards</a>.</p></div>")
 
 
@@ -110,11 +113,11 @@ def index_body() -> str:
             f"<ol class=list>{items}</ol>")
 
 
-def pages(brand: str) -> list[tuple[str, str, str, str]]:
+def pages(brand: str, sector_names: dict | None = None) -> list[tuple[str, str, str, str]]:
     """(file name, title, description, body html) for the index and every article."""
     out = [("insights.html", f"Insights: who wins public contracts in the Nordics | {brand}",
             "Weekly reports on public contract awards in Denmark, Sweden, Norway, Finland and Iceland, built from TED award notices.",
             index_body())]
     for a in ARTICLES:
-        out.append((f"{a['slug']}.html", f"{a['title']} | {brand}", a["desc"], article_body(a)))
+        out.append((f"{a['slug']}.html", f"{a['title']} | {brand}", a["desc"], article_body(a, sector_names)))
     return out
