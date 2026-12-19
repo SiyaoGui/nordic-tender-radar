@@ -1,6 +1,6 @@
 begin;
 \ir ../helpers/fixtures.psql
-select plan(17);
+select plan(20);
 
 select tables_are('public', array[
   'users', 'companies', 'memberships', 'platform_staff', 'categories', 'invites',
@@ -42,6 +42,17 @@ select pg_temp.logout();
 select throws_ok($$insert into public.companies (cvr, name) values ('1234', 'Bad CVR')$$, '23514', null, 'CVR 必须是 8 位数字');
 select throws_ok($$insert into public.posts (company_id, type, title, status) values ('aaaaaaaa-0000-0000-0000-000000000000', 'referral', 'x', 'open')$$,
   '23514', null, '转单公开前必须写返佣条件');
+
+-- 以后新建的表和函数默认不对客户端开放
+create table public.future_t (id int);
+create function public.future_f() returns int language sql as 'select 1';
+select ok(not has_table_privilege('anon', 'public.future_t', 'select')
+          and not has_table_privilege('authenticated', 'public.future_t', 'insert'), '新表默认不对 anon、authenticated 开放');
+select ok(not has_function_privilege('anon', 'public.future_f()', 'execute'), '新函数默认匿名不能调用');
+select is(
+  (select array_agg(p.proname::text order by p.proname) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'public' and has_function_privilege('authenticated', p.oid, 'execute') and p.proname <> 'future_f'),
+  array['my_profile', 'set_marketing_consent', 'transition_deal'], 'public 里客户端能调用的函数只有这三个');
 
 select * from finish();
 rollback;

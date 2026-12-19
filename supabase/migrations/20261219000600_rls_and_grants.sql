@@ -87,6 +87,13 @@ grant execute on function public.transition_deal(uuid, public.deal_status, uuid,
 revoke all on all tables in schema public from anon, authenticated;
 revoke all on all sequences in schema public from anon, authenticated;
 
+-- 以后新建的表、函数、序列默认也不对客户端开放（Supabase 默认是全开的）
+alter default privileges in schema public revoke all on tables from anon, authenticated;
+alter default privileges in schema public revoke all on sequences from anon, authenticated;
+alter default privileges in schema public revoke execute on functions from public, anon, authenticated;
+alter default privileges in schema private revoke execute on functions from public;
+alter default privileges revoke execute on functions from public; -- Postgres 本身默认给 PUBLIC 执行权
+
 do $$
 declare t text;
 begin
@@ -103,7 +110,7 @@ end $$;
 
 -- ---------------------------------------------------------------- users
 grant select (id, display_name, locale, created_at) on public.users to authenticated;
-grant update (display_name, locale, marketing_opt_in_at) on public.users to authenticated;
+grant update (display_name, locale) on public.users to authenticated;
 create policy users_select on public.users for select to authenticated
   using (private.can_see_user(id));
 create policy users_update_self on public.users for update to authenticated
@@ -116,6 +123,16 @@ language sql stable security definer set search_path = '' as $$
 $$;
 revoke all on function public.my_profile() from public, anon;
 grant execute on function public.my_profile() to authenticated;
+
+-- 营销同意（markedsføringsloven §10）：时间由服务端记，客户端不能倒填
+create function public.set_marketing_consent(p_consent boolean) returns public.users
+language sql volatile security definer set search_path = '' as $$
+  update public.users set marketing_opt_in_at = case when p_consent then now() end
+   where id = auth.uid()
+  returning *
+$$;
+revoke all on function public.set_marketing_consent(boolean) from public, anon;
+grant execute on function public.set_marketing_consent(boolean) to authenticated;
 
 -- ---------------------------------------------------------------- categories（公开）
 grant select on public.categories to anon, authenticated;
@@ -140,15 +157,11 @@ create policy companies_update_manager on public.companies for update to authent
 -- 新建公司在第 2 步由服务端函数完成（CVR 校验 + 第一位老板），客户端不能直接插入
 
 -- ---------------------------------------------------------------- memberships
-grant select, insert, delete on public.memberships to authenticated;
+-- 加人只能走服务端（第 2 步：邀请链接，被邀请人自己接受），客户端不能把任何人直接塞进公司
+grant select, delete on public.memberships to authenticated;
 grant update (role) on public.memberships to authenticated;
 create policy memberships_select on public.memberships for select to authenticated
   using (user_id = auth.uid() or private.is_member(company_id) or private.is_staff());
--- 老板能加任何角色；管理员能加管理员以下的角色
-create policy memberships_insert on public.memberships for insert to authenticated
-  with check (
-    private.has_role(company_id, array['owner']::public.member_role[])
-    or (private.has_role(company_id, array['admin']::public.member_role[]) and role <> 'owner'));
 create policy memberships_update on public.memberships for update to authenticated
   using (
     private.has_role(company_id, array['owner']::public.member_role[])
@@ -170,14 +183,20 @@ create policy platform_staff_select_self on public.platform_staff for select to 
 -- ---------------------------------------------------------------- invites
 grant select (id, inviter_company_id, inviter_user_id, code, source_post_id, accepted_company_id, accepted_at, expires_at, created_at)
   on public.invites to authenticated;
-grant insert (inviter_company_id, inviter_user_id, source_post_id, expires_at) on public.invites to authenticated;
+grant insert (inviter_company_id, inviter_user_id, source_post_id) on public.invites to authenticated;
 create policy invites_select on public.invites for select to authenticated
   using (private.is_member(inviter_company_id));
 create policy invites_insert on public.invites for insert to authenticated
-  with check (private.is_member(inviter_company_id) and inviter_user_id = auth.uid());
+  with check (private.is_member(inviter_company_id) and inviter_user_id = auth.uid()
+    and (source_post_id is null or exists (
+      select 1 from public.posts p where p.id = invites.source_post_id and p.company_id = invites.inviter_company_id)));
 
 -- ---------------------------------------------------------------- posts
-grant select on public.posts to anon, authenticated;
+-- 精确位置和作者不公开；公开的是 approx_location（约 500 米网格）
+grant select (id, company_id, type, category_id, title, description, public_fields, photo_paths, region, postcode,
+              approx_location, starts_on, ends_on, commission_terms, budget_amount, currency, status, interest_count,
+              published_at, created_at, updated_at)
+  on public.posts to anon, authenticated;
 grant insert (id, company_id, author_user_id, type, category_id, title, description, public_fields, photo_paths,
               region, postcode, location, starts_on, ends_on, commission_terms, budget_amount, currency, status, published_at)
   on public.posts to authenticated;
@@ -228,7 +247,9 @@ create policy post_interests_insert on public.post_interests for insert to authe
     and private.has_role(company_id, array['owner', 'admin', 'dispatcher']::public.member_role[])
     -- 子查询里的列一律写全表名：不写的话 company_id 会被解析成 p.company_id
     and exists (select 1 from public.posts p
-                where p.id = post_interests.post_id and p.status = 'open' and p.company_id <> post_interests.company_id));
+                where p.id = post_interests.post_id and p.status = 'open' and p.company_id <> post_interests.company_id)
+    and exists (select 1 from public.companies c
+                where c.id = post_interests.company_id and c.verification_status = 'verified'));
 create policy post_interests_delete on public.post_interests for delete to authenticated
   using (private.has_role(company_id, array['owner', 'admin', 'dispatcher']::public.member_role[]));
 
@@ -238,10 +259,15 @@ create policy deals_select on public.deals for select to authenticated
   using (private.is_member(poster_company_id) or private.is_member(receiver_company_id) or private.is_staff());
 create policy deal_events_select on public.deal_events for select to authenticated
   using (private.is_deal_party(deal_id) or private.is_staff());
+-- 协议和报价按「哪一家」可见：发单方看全部；接单候选人只看自己的，看不到竞争对手的
 create policy agreements_select on public.agreements for select to authenticated
-  using (private.is_deal_party(deal_id) or private.is_staff());
+  using (private.is_member(receiver_company_id)
+      or exists (select 1 from public.deals d where d.id = agreements.deal_id and private.is_member(d.poster_company_id))
+      or private.is_staff());
 create policy quotes_select on public.quotes for select to authenticated
-  using (private.is_deal_party(deal_id) or private.is_staff());
+  using (private.is_member(issuer_company_id)
+      or exists (select 1 from public.deals d where d.id = quotes.deal_id and private.is_member(d.poster_company_id))
+      or private.is_staff());
 
 grant select on public.deal_transitions to anon, authenticated;
 create policy deal_transitions_select on public.deal_transitions for select to anon, authenticated using (true);

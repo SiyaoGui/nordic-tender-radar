@@ -9,6 +9,7 @@
 | id | uuid |  | 主键 |
 | deal_id | uuid |  | → deals |
 | kind | agreement_kind |  |  |
+| receiver_company_id | uuid |  | → companies |
 | terms | jsonb |  |  |
 | created_by | uuid | 是 | → users |
 | poster_accepted_at | timestamptz | 是 |  |
@@ -167,7 +168,7 @@
 | role | member_role |  |  |
 | created_at | timestamptz |  |  |
 
-行级安全策略：memberships_delete (DELETE), memberships_insert (INSERT), memberships_select (SELECT), memberships_update (UPDATE)
+行级安全策略：memberships_delete (DELETE), memberships_select (SELECT), memberships_update (UPDATE)
 
 ### messages
 
@@ -255,6 +256,7 @@
 | region | text | 是 |  |
 | postcode | text | 是 |  |
 | location | geography | 是 |  |
+| approx_location | geography | 是 |  |
 | starts_on | date | 是 |  |
 | ends_on | date | 是 |  |
 | commission_terms | jsonb | 是 |  |

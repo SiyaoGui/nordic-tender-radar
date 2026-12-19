@@ -36,13 +36,19 @@ create trigger reviews_check before insert on public.reviews
 -- 双方都评完，合作走到「已评价」
 create function private.after_review_insert() returns trigger
 language plpgsql security definer set search_path = '' as $$
+declare
+  v_status public.deal_status;
 begin
-  if (select count(*) from public.reviews r where r.deal_id = new.deal_id) = 2 then
+  -- 先锁住合作，两条评价同时写入时也只会有一次推进
+  select status into v_status from public.deals where id = new.deal_id for update;
+  if v_status = 'settled' and (select count(*) from public.reviews r where r.deal_id = new.deal_id) = 2 then
     perform private.apply_transition(new.deal_id, 'reviewed', 'system', null, null, jsonb_build_object('reason', 'both_reviewed'));
   end if;
   return null;
 end $$;
-create trigger reviews_after_insert after insert on public.reviews
+-- 延迟到提交时运行：并发的两条评价，后提交的那一条一定能看到前一条
+create constraint trigger reviews_after_insert after insert on public.reviews
+  deferrable initially deferred
   for each row execute function private.after_review_insert();
 
 -- trust_scores 信用：每天重算一次

@@ -1,6 +1,6 @@
 begin;
 \ir ../helpers/fixtures.psql
-select plan(42);
+select plan(50);
 
 -- ---------------------------------------------------------------- 1. 全部 12×12 状态对 × 4 种操作人
 -- 事实全部成立（已选定接单方、双方同意协议、填了金额），逐一尝试，记录成功与否，
@@ -8,8 +8,9 @@ select plan(42);
 select pg_temp.force_status('de000000-0000-0000-0000-000000000001', 'negotiating');
 update public.deals set receiver_company_id = 'bbbbbbbb-0000-0000-0000-000000000000', amount = 12000
  where id = 'de000000-0000-0000-0000-000000000001';
-insert into public.agreements (deal_id, kind, terms, poster_accepted_at, receiver_accepted_at)
-values ('de000000-0000-0000-0000-000000000001', 'commission', '{"kind":"percent","value":10}', now(), now());
+insert into public.agreements (deal_id, kind, receiver_company_id, terms, poster_accepted_at, poster_accepted_by, receiver_accepted_at, receiver_accepted_by)
+values ('de000000-0000-0000-0000-000000000001', 'commission', 'bbbbbbbb-0000-0000-0000-000000000000', '{"kind":"percent","value":10}',
+        now(), 'a0000000-0000-0000-0000-000000000001', now(), 'b0000000-0000-0000-0000-000000000001');
 
 create temp table matrix (from_status public.deal_status, to_status public.deal_status, actor text, ok boolean, err text);
 do $$
@@ -91,18 +92,31 @@ select throws_ok($$select public.transition_deal('de000000-0000-0000-0000-000000
 select pg_temp.logout();
 
 update public.deals set receiver_company_id = 'bbbbbbbb-0000-0000-0000-000000000000' where id = 'de000000-0000-0000-0000-000000000001';
-insert into public.agreements (id, deal_id, kind, terms, poster_accepted_at)
-values ('a9000000-0000-0000-0000-000000000001', 'de000000-0000-0000-0000-000000000001', 'commission',
-        '{"kind":"percent","value":10,"base":"job_amount_ex_moms","due_days":14}', now());
+-- 别人（C）留下的一份双方都同意的协议，不能被 B 拿来签约
+insert into public.agreements (deal_id, kind, receiver_company_id, terms, poster_accepted_at, poster_accepted_by, receiver_accepted_at, receiver_accepted_by)
+values ('de000000-0000-0000-0000-000000000001', 'commission', 'cccccccc-0000-0000-0000-000000000000', '{"kind":"percent","value":10}',
+        now(), 'a0000000-0000-0000-0000-000000000001', now(), 'c0000000-0000-0000-0000-000000000001');
+insert into public.agreements (id, deal_id, kind, receiver_company_id, terms, poster_accepted_at, poster_accepted_by)
+values ('a9000000-0000-0000-0000-000000000001', 'de000000-0000-0000-0000-000000000001', 'commission', 'bbbbbbbb-0000-0000-0000-000000000000',
+        '{"kind":"percent","value":10,"base":"job_amount_ex_moms","due_days":14}', now(), 'a0000000-0000-0000-0000-000000000001');
 
 select pg_temp.login('b0000000-0000-0000-0000-000000000001');
 select throws_ok($$select public.transition_deal('de000000-0000-0000-0000-000000000001', 'signed', 'bbbbbbbb-0000-0000-0000-000000000000')$$,
-  'P0001', 'guard_failed: terms_agreed', '接单方还没同意返佣协议，不能签约');
+  'P0001', 'guard_failed: terms_agreed', '接单方还没同意返佣协议，不能签约（另一家公司的协议不算数）');
 select pg_temp.logout();
 
 select throws_ok($$update public.agreements set terms = '{"kind":"percent","value":5}' where id = 'a9000000-0000-0000-0000-000000000001'$$,
   'P0001', 'agreement_terms_frozen', '一方同意后协议条款不能改');
-update public.agreements set receiver_accepted_at = now() where id = 'a9000000-0000-0000-0000-000000000001';
+update public.agreements set receiver_accepted_at = now(), receiver_accepted_by = 'b0000000-0000-0000-0000-000000000003'
+ where id = 'a9000000-0000-0000-0000-000000000001';
+select pg_temp.login('b0000000-0000-0000-0000-000000000001');
+select throws_ok($$select public.transition_deal('de000000-0000-0000-0000-000000000001', 'signed', 'bbbbbbbb-0000-0000-0000-000000000000')$$,
+  'P0001', 'guard_failed: terms_agreed', '工人点的同意不算数，要老板或管理员同意');
+select pg_temp.logout();
+-- 测试里改正同意人（正式流程里第 4 步的服务端函数只允许老板或管理员同意）
+alter table public.agreements disable trigger agreements_freeze;
+update public.agreements set receiver_accepted_by = 'b0000000-0000-0000-0000-000000000001' where id = 'a9000000-0000-0000-0000-000000000001';
+alter table public.agreements enable trigger agreements_freeze;
 select throws_ok($$update public.agreements set receiver_accepted_at = null where id = 'a9000000-0000-0000-0000-000000000001'$$,
   'P0001', 'agreement_acceptance_final', '同意不能撤销');
 
@@ -177,6 +191,7 @@ insert into public.reviews (deal_id, reviewer_company_id, reviewee_company_id, r
 values ('de000000-0000-0000-0000-000000000001', 'bbbbbbbb-0000-0000-0000-000000000000', 'aaaaaaaa-0000-0000-0000-000000000000',
         'b0000000-0000-0000-0000-000000000001', 5);
 select pg_temp.logout();
+set constraints all immediate; -- 评价触发器延迟到提交时跑，测试里手动触发
 
 select is((select status from public.deals where id = 'de000000-0000-0000-0000-000000000001'), 'reviewed'::public.deal_status, '双方都评价 → 自动到已评价');
 
@@ -188,8 +203,15 @@ select results_eq(
     'scheduled→in_progress receiver', 'in_progress→awaiting_completion receiver',
     'awaiting_completion→awaiting_settlement poster', 'awaiting_settlement→settled payee', 'settled→reviewed system'],
   '合作日志按顺序记下了 8 次变化和每次的身份');
-select is((select payload->>'date' from public.deal_events where deal_id = 'de000000-0000-0000-0000-000000000001' and action = 'confirm_schedule'
-           and id > (select last_id from walk_start)), '2027-01-10', '日志里存了操作附带的数据');
+select is((select payload->'client'->>'date' from public.deal_events where deal_id = 'de000000-0000-0000-0000-000000000001' and action = 'confirm_schedule'
+           and id > (select last_id from walk_start)), '2027-01-10', '日志里存了操作附带的数据（放在 client 下）');
+select is((select payload->>'reason' from public.deal_events where deal_id = 'de000000-0000-0000-0000-000000000001' and action = 'close_reviews'
+           and id > (select last_id from walk_start)), 'both_reviewed', '系统写的字段在顶层，客户端冒充不了');
+
+-- GDPR：删除做过操作的用户，日志保留，操作人清空
+delete from auth.users where id = 'a0000000-0000-0000-0000-000000000002';
+select is((select count(*) from public.deal_events where action = 'confirm_schedule' and actor_user_id is null and id > (select last_id from walk_start)),
+  1::bigint, '删除用户后合作日志还在，只是操作人被清空');
 
 -- ---------------------------------------------------------------- 3. 日志只追加；直接改状态被挡住
 select throws_ok('delete from public.deal_events', 'P0001', 'deal_events_append_only', '合作日志不能删（即使是数据库管理员）');
@@ -203,6 +225,32 @@ select throws_ok($$insert into public.deals (post_id, type, poster_company_id, s
 select throws_ok($$insert into public.deals (post_id, type, poster_company_id) values
   ('99999999-0000-0000-0000-000000000002', 'referral', 'aaaaaaaa-0000-0000-0000-000000000000')$$,
   '23503', null, '合作类型必须和帖子一致');
+
+select pg_temp.login('a0000000-0000-0000-0000-000000000001');
+select throws_ok($$select public.transition_deal('de000000-0000-0000-0000-000000000002', 'closed', 'aaaaaaaa-0000-0000-0000-000000000000', '"x"')$$,
+  'P0001', 'payload_invalid', '附带数据必须是对象');
+select throws_ok(format($$select public.transition_deal('de000000-0000-0000-0000-000000000002', 'closed', 'aaaaaaaa-0000-0000-0000-000000000000', %L)$$,
+  jsonb_build_object('note', repeat('x', 5000))), 'P0001', 'payload_invalid', '附带数据不能超过 4 KB');
+select pg_temp.logout();
+
+-- 分包签约：只认当前接单方开的、没过期的报价
+select pg_temp.force_status('de000000-0000-0000-0000-000000000002', 'negotiating');
+update public.deals set receiver_company_id = 'bbbbbbbb-0000-0000-0000-000000000000' where id = 'de000000-0000-0000-0000-000000000002';
+insert into public.quotes (deal_id, issuer_company_id, subtotal, total, status)
+values ('de000000-0000-0000-0000-000000000002', 'cccccccc-0000-0000-0000-000000000000', 1000, 1000, 'accepted');
+insert into public.quotes (deal_id, issuer_company_id, subtotal, total, status, valid_until)
+values ('de000000-0000-0000-0000-000000000002', 'bbbbbbbb-0000-0000-0000-000000000000', 1000, 1000, 'accepted', '2020-01-01');
+select pg_temp.login('a0000000-0000-0000-0000-000000000001');
+select throws_ok($$select public.transition_deal('de000000-0000-0000-0000-000000000002', 'signed', 'aaaaaaaa-0000-0000-0000-000000000000')$$,
+  'P0001', 'guard_failed: terms_agreed', '别家的报价、过期的报价都不能用来签约');
+select pg_temp.logout();
+select throws_ok($$insert into public.quotes (deal_id, issuer_company_id, subtotal, moms_amount, total)
+  values ('de000000-0000-0000-0000-000000000002', 'cccccccc-0000-0000-0000-000000000000', 1000, 250, 1250)$$,
+  'P0001', 'issuer_not_moms_registered', '没注册 moms 的公司报价不能加 moms');
+update public.companies set moms_registered = true where id = 'bbbbbbbb-0000-0000-0000-000000000000';
+select throws_ok($$insert into public.quotes (deal_id, issuer_company_id, subtotal, moms_amount, total)
+  values ('de000000-0000-0000-0000-000000000002', 'bbbbbbbb-0000-0000-0000-000000000000', 1000, 200, 1200)$$,
+  'P0001', 'moms_must_be_25_percent', '注册了 moms 的公司报价必须加 25%');
 
 -- ---------------------------------------------------------------- 4. 分包：发单方付款，接单方确认收款；纠纷由平台裁定
 update public.deals set receiver_company_id = 'bbbbbbbb-0000-0000-0000-000000000000', amount = 30000

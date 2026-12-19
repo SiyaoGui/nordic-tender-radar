@@ -16,7 +16,10 @@ create table public.posts (
   photo_paths text[] not null default '{}',
   region text, -- 显示用，如 Nørrebro
   postcode text check (postcode ~ '^[0-9]{4}$'),
-  location extensions.geography(point, 4326),
+  location extensions.geography(point, 4326), -- 精确位置：只给本公司和服务端
+  -- 公开显示用的大致位置（约 500 米网格），签约前别人只能看到这个
+  approx_location extensions.geography(point, 4326)
+    generated always as (extensions.st_snaptogrid(location::extensions.geometry, 0.005)::extensions.geography) stored,
   starts_on date,
   ends_on date check (ends_on is null or starts_on is null or ends_on >= starts_on),
   commission_terms jsonb check (private.valid_commission_terms(commission_terms)),
@@ -33,9 +36,26 @@ create table public.posts (
 );
 create index posts_company_idx on public.posts (company_id);
 create index posts_open_idx on public.posts (status, type, category_id, published_at desc);
-create index posts_location_idx on public.posts using gist (location);
+create index posts_location_idx on public.posts using gist (approx_location);
 create trigger posts_touch before update on public.posts
   for each row execute function private.touch_updated_at();
+
+-- 有合作在进行时，帖子不能改类型、返佣条件，不能撤回成草稿或关闭（关闭走服务端函数，同时关掉合作）
+create function private.guard_post_change() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  if old.status <> 'draft' and new.status = 'draft' then
+    raise exception 'post_cannot_return_to_draft';
+  end if;
+  if (new.commission_terms is distinct from old.commission_terms or new.type is distinct from old.type
+      or (new.status <> old.status and new.status = 'closed'))
+     and exists (select 1 from public.deals d where d.post_id = old.id and d.status not in ('recruiting', 'closed')) then
+    raise exception 'post_has_active_deal';
+  end if;
+  return new;
+end $$;
+create trigger posts_guard_change before update on public.posts
+  for each row execute function private.guard_post_change();
 
 alter table public.invites
   add constraint invites_source_post_fk foreign key (source_post_id) references public.posts (id) on delete set null;
@@ -139,6 +159,15 @@ create index deal_events_deal_idx on public.deal_events (deal_id, id);
 create function private.deal_events_append_only() returns trigger
 language plpgsql set search_path = '' as $$
 begin
+  -- 唯一例外：删除用户或公司时，外键把操作人清空（GDPR 删除权）。其他列一律不能动。
+  if tg_op = 'UPDATE'
+     and (new.actor_user_id is null or new.actor_user_id = old.actor_user_id)
+     and (new.actor_company_id is null or new.actor_company_id = old.actor_company_id)
+     and (new.id, new.deal_id, new.acting_as, new.action, new.from_status, new.to_status, new.payload, new.created_at)
+         is not distinct from
+         (old.id, old.deal_id, old.acting_as, old.action, old.from_status, old.to_status, old.payload, old.created_at) then
+    return new;
+  end if;
   raise exception 'deal_events_append_only';
 end $$;
 create trigger deal_events_no_update before update or delete on public.deal_events
@@ -151,6 +180,8 @@ create table public.agreements (
   id uuid primary key default gen_random_uuid(),
   deal_id uuid not null references public.deals (id) on delete restrict,
   kind public.agreement_kind not null default 'commission',
+  -- 跟哪一家接单方签的。签约检查要求它等于合作当前的接单方，换了接单方旧协议就不算数。
+  receiver_company_id uuid not null references public.companies (id) on delete restrict,
   terms jsonb not null check (jsonb_typeof(terms) = 'object'),
   created_by uuid references public.users (id) on delete set null,
   poster_accepted_at timestamptz,
@@ -161,13 +192,15 @@ create table public.agreements (
   check (kind <> 'commission' or private.valid_commission_terms(terms))
 );
 create index agreements_deal_idx on public.agreements (deal_id);
+create index agreements_receiver_idx on public.agreements (receiver_company_id);
 
 -- 任一方同意后，条款不能再改；同意时间也不能撤销
 create function private.freeze_agreement() returns trigger
 language plpgsql set search_path = '' as $$
 begin
   if (old.poster_accepted_at is not null or old.receiver_accepted_at is not null)
-     and (new.terms is distinct from old.terms or new.kind is distinct from old.kind or new.deal_id is distinct from old.deal_id) then
+     and (new.terms is distinct from old.terms or new.kind is distinct from old.kind or new.deal_id is distinct from old.deal_id
+          or new.receiver_company_id is distinct from old.receiver_company_id) then
     raise exception 'agreement_terms_frozen';
   end if;
   if (old.poster_accepted_at is not null and new.poster_accepted_at is distinct from old.poster_accepted_at)
@@ -198,6 +231,24 @@ create table public.quotes (
   check (total = subtotal + moms_amount)
 );
 create index quotes_deal_idx on public.quotes (deal_id);
+create index quotes_issuer_idx on public.quotes (issuer_company_id);
+
+-- moms：注册了 moms 的公司报价必须加 25%，没注册的不能加
+create function private.check_quote_moms() returns trigger
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_registered boolean;
+begin
+  select c.moms_registered into v_registered from public.companies c where c.id = new.issuer_company_id;
+  if v_registered and new.moms_amount <> round(new.subtotal * 0.25, 2) then
+    raise exception 'moms_must_be_25_percent';
+  elsif not v_registered and new.moms_amount <> 0 then
+    raise exception 'issuer_not_moms_registered';
+  end if;
+  return new;
+end $$;
+create trigger quotes_check_moms before insert or update of subtotal, moms_amount, issuer_company_id on public.quotes
+  for each row execute function private.check_quote_moms();
 
 -- 状态变化规则表，由 packages/core 的 TRANSITIONS 生成，不手改
 create table public.deal_transitions (
@@ -238,16 +289,25 @@ insert into public.deal_transitions (from_status, to_status, action, actors, mem
 -- 服务端事实：签约的前提是否成立
 create function private.deal_terms_agreed(p_deal public.deals) returns boolean
 language sql stable security definer set search_path = '' as $$
-  select case
-    when p_deal.type = 'referral' then exists (
-      select 1 from public.agreements a
-      where a.deal_id = p_deal.id and a.kind = 'commission'
-        and a.poster_accepted_at is not null and a.receiver_accepted_at is not null)
-    else exists (
-      select 1 from public.quotes q where q.deal_id = p_deal.id and q.status = 'accepted')
+  -- 只认跟当前接单方的协议或报价；同意人必须是对应公司的老板或管理员
+  with agreed as (
+    select a.kind from public.agreements a
+    where a.deal_id = p_deal.id
+      and a.receiver_company_id = p_deal.receiver_company_id
+      and a.poster_accepted_at is not null and a.receiver_accepted_at is not null
+      and exists (select 1 from public.memberships m where m.user_id = a.poster_accepted_by
+                  and m.company_id = p_deal.poster_company_id and m.role in ('owner', 'admin'))
+      and exists (select 1 from public.memberships m where m.user_id = a.receiver_accepted_by
+                  and m.company_id = p_deal.receiver_company_id and m.role in ('owner', 'admin'))
+  )
+  select p_deal.receiver_company_id is not null and case
+    when p_deal.type = 'referral' then exists (select 1 from agreed where kind = 'commission')
+    else exists (select 1 from agreed)
       or exists (
-      select 1 from public.agreements a
-      where a.deal_id = p_deal.id and a.poster_accepted_at is not null and a.receiver_accepted_at is not null)
+        select 1 from public.quotes q
+        where q.deal_id = p_deal.id and q.status = 'accepted'
+          and q.issuer_company_id = p_deal.receiver_company_id
+          and (q.valid_until is null or q.valid_until >= current_date))
   end
 $$;
 
@@ -364,6 +424,12 @@ language plpgsql security definer set search_path = '' as $$
 declare
   v_uid uuid := auth.uid();
 begin
+  -- 客户端附带的数据放在 payload.client 下，不能冒充系统写的字段；限制大小
+  if p_payload is not null and (jsonb_typeof(p_payload) <> 'object' or octet_length(p_payload::text) > 4096) then
+    raise exception 'payload_invalid';
+  end if;
+  p_payload := jsonb_build_object('client', coalesce(p_payload, '{}'));
+
   if p_acting_company_id is not null then
     if v_uid is null or not exists (
       select 1 from public.memberships m where m.company_id = p_acting_company_id and m.user_id = v_uid) then
