@@ -1,0 +1,47 @@
+begin;
+\ir ../helpers/fixtures.psql
+select plan(17);
+
+select tables_are('public', array[
+  'users', 'companies', 'memberships', 'platform_staff', 'categories', 'invites',
+  'posts', 'post_private_fields', 'post_interests', 'deals', 'deal_events', 'agreements', 'quotes',
+  'deal_transitions', 'conversations', 'conversation_members', 'messages',
+  'reviews', 'trust_scores', 'settlements', 'notifications', 'tender_signals', 'price_index'
+], 'public 里正好是这 23 张表');
+
+select is(
+  (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
+   where n.nspname = 'public' and c.relkind = 'r' and not (c.relrowsecurity and c.relforcerowsecurity)),
+  0::bigint, '每张表都开了并强制行级安全');
+
+select enum_has_labels('public', 'deal_status', array[
+  'recruiting', 'negotiating', 'signed', 'scheduled', 'in_progress', 'awaiting_completion',
+  'awaiting_settlement', 'settled', 'reviewed', 'closed', 'cancelled', 'disputed'], '12 个合作状态，顺序与 core 一致');
+select enum_has_labels('public', 'member_role', array['owner', 'admin', 'dispatcher', 'worker'], '4 个成员角色');
+select enum_has_labels('public', 'post_type', array['referral', 'subcontract', 'long_term', 'request', 'joint_bid', 'group_purchase', 'training'], '7 种合作类型');
+
+select is((select count(*) from public.deal_transitions), 21::bigint, '规则表 21 条（由 core 生成）');
+select is((select count(*) from public.categories), 9::bigint, '第一版 9 个行业');
+select is((select display_name from public.users where id = 'a0000000-0000-0000-0000-000000000001'), 'A Owner', '新登录账号自动建资料行');
+
+select pg_temp.login_anon();
+select throws_ok('select * from public.deals', '42501', null, '匿名访问者不能读合作');
+select throws_ok('select stripe_account_id from public.companies', '42501', null, '匿名访问者读不到 Stripe 账户');
+select pg_temp.logout();
+
+select pg_temp.login('c0000000-0000-0000-0000-000000000001');
+select throws_ok($$insert into public.deals (post_id, type, poster_company_id) values
+  ('99999999-0000-0000-0000-000000000001', 'referral', 'aaaaaaaa-0000-0000-0000-000000000000')$$, '42501', null, '客户端不能直接建合作');
+select throws_ok($$update public.deals set status = 'settled'$$, '42501', null, '客户端不能直接改合作状态');
+select throws_ok($$select private.apply_transition('de000000-0000-0000-0000-000000000001', 'negotiating', 'system', null, null)$$,
+  '42501', null, '客户端不能调用内部状态函数');
+select throws_ok('select stripe_account_id from public.companies', '42501', null, '登录用户也读不到 Stripe 账户');
+select throws_ok($$insert into public.companies (cvr, name) values ('55555555', 'X')$$, '42501', null, '客户端不能直接建公司');
+select pg_temp.logout();
+
+select throws_ok($$insert into public.companies (cvr, name) values ('1234', 'Bad CVR')$$, '23514', null, 'CVR 必须是 8 位数字');
+select throws_ok($$insert into public.posts (company_id, type, title, status) values ('aaaaaaaa-0000-0000-0000-000000000000', 'referral', 'x', 'open')$$,
+  '23514', null, '转单公开前必须写返佣条件');
+
+select * from finish();
+rollback;

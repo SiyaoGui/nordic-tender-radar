@@ -1,0 +1,34 @@
+name: Platform tests
+
+on:
+  push:
+    paths: ["packages/**", "apps/**", "supabase/**", "package.json", "pnpm-lock.yaml", ".github/workflows/platform.yaml"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+
+  database:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Postgres 16 with PostGIS and pgTAP
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-16 postgresql-16-postgis-3 postgresql-16-pgtap
+      - name: Migrations, row-level security and state machine tests
+        run: sudo -E bash supabase/scripts/test-local.sh

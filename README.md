@@ -1,34 +1,73 @@
-# Nordic Tender Radar (Tendernord)
+# Tendernord
 
-Live site: https://siyaogui.github.io/nordic-tender-radar/
+只给企业用的合作平台：小型服务公司在上面转单拿返佣、找分包和长期合作伙伴、组队投标。
+架构见 [`architecture/tendernord-v0.1.md`](architecture/tendernord-v0.1.md)。
 
-A public-procurement intelligence service for the Nordic countries, built and run end to end as an experiment in operating a company with autonomous AI employees.
+这个仓库分两个板块：
 
-## What it does
+| 板块 | 目录 | 状态 |
+| --- | --- | --- |
+| **合作平台 v0.1**（新） | `apps/` `packages/` `supabase/` | 第 1 步完成：目录、数据库迁移、行级安全、状态机 |
+| **以前的工作：北欧招标雷达** | [`legacy/tender-radar/`](legacy/tender-radar/README.md)，生成的网站在 `docs/` | 仍在运行，每天从 TED 更新；数据管线会被平台的「招标信号」沿用 |
 
-Every morning the site rebuilds itself from TED, the EU's official journal for public procurement. It pulls the open calls for tender and the contract award notices from Denmark, Sweden, Norway, Finland and Iceland, structures the messy multilingual data (winning supplier, award value, number of bids, contract term, CPV sector) and publishes a fast, searchable static site.
+## 合作平台
 
-The flagship product is the competitor file: for a given open tender, a one-page view of who won the comparable contract last time, at what price and against how many bids. Every line is traceable to its TED notice number.
+```text
+apps/
+  tendernord-web/   Next.js：公开页、企业工作台、运营后台（第 2 步起）
+  tendernord-app/   Expo App（第一个关口之后）
+  dkservice-web/    以后的 DK Service 平台（如果决定共用底座）
+packages/
+  core/             类型、状态机、状态标签（之后加表单校验、返佣计算、信用规则）
+  chat/             消息列表和会话的逻辑（第 5 步）
+  api/              网站和 App 共用的数据接口（第 2 步起）
+  i18n/             丹麦语、英语、中文（第 6 步）
+supabase/
+  migrations/       数据表、行级安全、服务端状态函数
+  tests/            pgTAP 数据库测试
+  scripts/          本地测试脚本
+architecture/       架构文档
+legacy/             以前的工作
+```
 
-## Features
+### 本地运行
 
-- Daily automated ETL from the TED v3 search API to structured JSON to static HTML, run by GitHub Actions at zero running cost.
-- Around 2,000 open tenders and 1,800 recent award notices, searchable by country, sector, deadline and keyword.
-- A competitor-file product with a worked sample: public cleaning contracts in Greater Copenhagen, fourteen real award notices.
-- Country pages, sector pages, an Insights section, and an Apify data tool for programmatic access.
+需要 Node 22、pnpm 10；数据库测试还要 Postgres 16 + PostGIS + pgTAP（或 Supabase CLI）。
 
-## Tech
+```bash
+pnpm install
+```
 
-Python standard library for the ETL and the static-site generator, a vanilla HTML, CSS and JavaScript front end, GitHub Actions for the daily rebuild, GitHub Pages for hosting, and the TED v3 search API as the single data source. No framework, no database, no server to run.
+```bash
+pnpm test
+```
 
-## How it was operated
+```bash
+pnpm db:test
+```
 
-The company was run by scheduled AI agents rather than by hand. A sales agent found prospects and sent outreach every weekday. A CEO agent reviewed the funnel every week and rewrote the operating instructions. A Notion operations hub held the shared source of truth. The agents verified their own data fields, caught and corrected mistakes (for example telling the winning bidder apart from the losing bidders in the TED data), dropped segments that were not converting, and reported to a human owner.
+`pnpm db:test` 会起一个临时 Postgres，跑全部迁移和数据库测试，结束后删掉。用 Supabase CLI 的话：`supabase start` 之后 `supabase test db`。
 
-## Outcome and what it taught
+### 状态机只有一份
 
-Over about a month the outreach sent roughly fifty cold emails and booked zero interested replies. The post-mortem is the point of the project. The free tender listings were not valuable enough for anyone to pay for, the outreach reached firms that already ran paid alerting tools, and cold business email from a personal address did not carry the credibility to convert. The owner wound the venture down as a revenue business on the evidence. The data pipeline and the live site remain as a working data-engineering artifact and an internal tool.
+合作状态的规则写在 `packages/core/src/deal/transitions.ts`。数据库里的规则表 `deal_transitions` 由它生成：
 
-## Status
+```bash
+pnpm gen:sql
+```
 
-Kept as a portfolio piece and an internal tool. The daily rebuild keeps running for free on GitHub Actions. Data belongs to the EU (TED, reused under the Commission's open data policy); read the official notice before acting on anything shown here.
+把输出替换进迁移文件里 `BEGIN GENERATED` 到 `END GENERATED` 之间。单元测试会检查两边一字不差，数据库测试会检查服务端函数的每一种结果都和规则表一致。
+
+### Supabase 项目
+
+云端项目放欧盟区（法兰克福 `eu-central-1` 或斯德哥尔摩 `eu-north-1`）。建好后：
+
+```bash
+supabase link --project-ref <项目 ref>
+```
+
+```bash
+supabase db push
+```
+
+注意：Supabase 默认给 `anon`、`authenticated` 开放 public 里所有新表的全部权限。迁移 6 先全部收回、再按列授予；以后每加一张表，都要在迁移里显式开 RLS 和授权。
