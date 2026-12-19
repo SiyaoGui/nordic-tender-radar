@@ -3,7 +3,7 @@
 Runs every morning in GitHub Actions. Fetches open calls for tender and recent
 contract award notices from the Nordic countries, and writes static pages into
 docs/ (GitHub Pages).
-Usage: python site/build.py [--fixture path.json] [--awards-fixture path.json]
+Usage: python legacy/tender-radar/build.py [--fixture path.json] [--awards-fixture path.json]
                             [--out docs] [--today YYYY-MM-DD]
 """
 from __future__ import annotations
@@ -124,25 +124,26 @@ def fetch_notices(today: dt.date) -> list[dict]:
 
 
 def fetch_awards(today: dt.date) -> list[dict]:
-    """Contract award notices of the last 30 days. The site still builds if this fails."""
+    """Contract award notices of the last 30 days.
+
+    A failed fetch stops the run, like the open tenders: publishing an empty awards.json
+    would wipe the award data from the live site until the next good run.
+    """
     since = today - dt.timedelta(days=DAYS - 1)
     iso3 = " ".join(c[2] for c in COUNTRIES)
-    try:
-        return ted_search(
-            f"publication-date>={since:%Y%m%d} AND buyer-country IN ({iso3}) "
-            "AND notice-type IN (can-standard) SORT BY publication-date DESC", AWARD_FIELDS, 16)
-    except Exception as exc:
-        print(f"Award notices not loaded: {exc}", file=sys.stderr)
-        return []
+    return ted_search(
+        f"publication-date>={since:%Y%m%d} AND buyer-country IN ({iso3}) "
+        "AND notice-type IN (can-standard) SORT BY publication-date DESC", AWARD_FIELDS, 16)
 
 
 def pick(value, langs=("eng", "dan", "swe", "nor", "fin")):
     if value is None:
         return ""
+    # TED text arrives HTML-escaped ("Kran &amp; Entr"); unescape once here, escape once on output.
     if isinstance(value, str):
-        return value
+        return html.unescape(value)
     if isinstance(value, list):
-        return "; ".join(dict.fromkeys(str(v) for v in value if v))
+        return "; ".join(dict.fromkeys(html.unescape(str(v)) for v in value if v))
     if isinstance(value, dict):
         for lang in langs:
             if value.get(lang):
@@ -165,13 +166,23 @@ def sectors_for(cpv: list[str]) -> list[str]:
     return [slug for slug, _, prefixes in SECTORS if any(c.startswith(p) for c in cpv for p in prefixes)]
 
 
-def shape(n: dict) -> dict | None:
+def as_list(value) -> list:
+    """TED returns single values as scalars on some notices and as lists on others."""
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def shape(n: dict, today: dt.date | None = None) -> dict | None:
     pub = n.get("publication-number")
     if not pub:
         return None
     deadlines = sorted(d[:10] for d in uniq(n.get("deadline-receipt-tender-date-lot")))
+    if today is not None:
+        # The TED filter matches when any lot is still open, so skip lots that already closed.
+        deadlines = [d for d in deadlines if d >= today.isoformat()] or deadlines
     values = []
-    for v in n.get("estimated-value-lot") or []:
+    for v in as_list(n.get("estimated-value-lot")):
         try:
             values.append(float(v))
         except (TypeError, ValueError):
@@ -191,7 +202,8 @@ def shape(n: dict) -> dict | None:
         "n": (uniq(n.get("buyer-country")) or [""])[0],
         "p": (uniq(n.get("publication-date")) or [""])[0][:10],
         "d": deadlines[0] if deadlines else "",
-        "v": round(sum(values)) if values else None,
+        # Lots in different currencies cannot be added up.
+        "v": round(sum(values)) if values and len(currencies) <= 1 else None,
         "u": currencies[0] if len(currencies) == 1 else "",
         "s": sectors_for(cpv),
     }
@@ -213,13 +225,13 @@ def shape_award(n: dict) -> dict | None:
         total = None
     currencies = uniq(n.get("total-value-cur"))
     bids = []
-    for v in n.get("received-submissions-type-val") or []:
+    for v in as_list(n.get("received-submissions-type-val")):
         try:
             bids.append(int(float(v)))
         except (TypeError, ValueError):
             pass
     terms = []
-    for d in n.get("contract-duration-period-lot") or []:
+    for d in as_list(n.get("contract-duration-period-lot")):
         if isinstance(d, dict) and d.get("value") and d.get("unit"):
             unit = str(d["unit"]).lower()
             terms.append(f"{d['value']} {unit}{'' if str(d['value']) == '1' else 's'}")
@@ -257,8 +269,8 @@ def pick_list(value) -> list[str]:
                 return pick_list(v)
         return []
     if isinstance(value, list):
-        return [str(v) for v in value if v]
-    return [str(value)] if value else []
+        return [html.unescape(str(v)) for v in value if v]
+    return [html.unescape(str(value))] if value else []
 
 
 # ---------------------------------------------------------------- html
@@ -592,7 +604,7 @@ def page(title: str, desc: str, body: str, path: str, today: dt.date, active: st
 
 def build(notices: list[dict], out: Path, today: dt.date, award_notices: list[dict] | None = None) -> dict:
     seen, tenders = set(), []
-    for t in (shape(n) for n in notices):
+    for t in (shape(n, today) for n in notices):
         if t and t["id"] not in seen:
             seen.add(t["id"])
             tenders.append(t)
