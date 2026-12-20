@@ -8,9 +8,12 @@
 | --- | --- | --- | --- |
 | id | uuid |  | 主键 |
 | deal_id | uuid |  | → deals |
-| kind | agreement_kind |  |  |
+| template | text |  | → agreement_templates |
 | receiver_company_id | uuid |  | → companies |
-| terms | jsonb |  |  |
+| commission_terms | jsonb | 是 |  |
+| payment_due_days | integer |  |  |
+| locale | text |  |  |
+| clauses | jsonb |  |  |
 | created_by | uuid | 是 | → users |
 | poster_accepted_at | timestamptz | 是 |  |
 | poster_accepted_by | uuid | 是 | → users |
@@ -117,6 +120,7 @@
 | actors | text[] |  |  |
 | member_roles | text[] |  |  |
 | guards | text[] |  |  |
+| system_guards | text[] |  |  |
 
 行级安全策略：deal_transitions_select (SELECT)
 
@@ -128,13 +132,17 @@
 | post_id | uuid |  | → posts |
 | type | post_type |  | → posts |
 | poster_company_id | uuid |  | → companies, posts |
-| receiver_company_id | uuid | 是 | → companies |
-| status | deal_status |  |  |
+| receiver_company_id | uuid |  | → companies |
+| status | deal_status |  | → deal_end_reasons |
+| end_reason | text | 是 | → deal_end_reasons |
+| note | text | 是 |  |
 | amount | numeric(12,2) | 是 |  |
 | currency | char(3) |  |  |
 | commission_terms | jsonb | 是 |  |
 | scheduled_start | timestamptz | 是 |  |
 | scheduled_end | timestamptz | 是 |  |
+| completion_submitted_at | timestamptz | 是 |  |
+| agreement_id | uuid | 是 | → agreements |
 | status_changed_at | timestamptz |  |  |
 | created_at | timestamptz |  |  |
 | updated_at | timestamptz |  |  |
@@ -212,18 +220,6 @@
 
 行级安全策略：platform_staff_select_self (SELECT)
 
-### post_interests
-
-| 列 | 类型 | 可空 | 说明 |
-| --- | --- | --- | --- |
-| post_id | uuid |  | 主键 → posts |
-| company_id | uuid |  | 主键 → companies |
-| user_id | uuid | 是 | → users |
-| note | text | 是 |  |
-| created_at | timestamptz |  |  |
-
-行级安全策略：post_interests_delete (DELETE), post_interests_insert (INSERT), post_interests_select (SELECT)
-
 ### post_private_fields
 
 | 列 | 类型 | 可空 | 说明 |
@@ -256,12 +252,15 @@
 | region | text | 是 |  |
 | postcode | text | 是 |  |
 | location | geography | 是 |  |
-| approx_location | geography | 是 |  |
+| grid_location | geography | 是 |  |
 | starts_on | date | 是 |  |
 | ends_on | date | 是 |  |
 | commission_terms | jsonb | 是 |  |
 | budget_amount | numeric(12,2) | 是 |  |
 | currency | char(3) |  |  |
+| end_customer_consent | boolean |  |  |
+| end_customer_consent_at | timestamptz | 是 |  |
+| end_customer_consent_by | uuid | 是 | → users |
 | status | post_status |  |  |
 | interest_count | integer |  |  |
 | published_at | timestamptz | 是 |  |
@@ -336,7 +335,10 @@
 | due_on | date |  |  |
 | status | settlement_status |  |  |
 | paid_at | timestamptz | 是 |  |
+| payer_marked_paid_at | timestamptz | 是 |  |
+| payer_marked_paid_by | uuid | 是 | → users |
 | payment_reference | text | 是 |  |
+| payee_confirmed_at | timestamptz | 是 |  |
 | stripe_payment_intent_id | text | 是 |  |
 | created_at | timestamptz |  |  |
 | updated_at | timestamptz |  |  |

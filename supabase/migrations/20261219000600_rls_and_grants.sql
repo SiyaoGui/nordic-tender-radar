@@ -37,7 +37,7 @@ language sql stable security definer set search_path = '' as $$
     where d.id = p_deal)
 $$;
 
--- 防绕单：终端客户信息只给发单方，以及已签约的接单方
+-- 防绕单：终端客户信息只给发单方，以及签下的那一家接单方（一条帖子最多一家）
 create function private.can_see_post_private(p_post uuid) returns boolean
 language sql stable security definer set search_path = '' as $$
   select exists (
@@ -47,9 +47,7 @@ language sql stable security definer set search_path = '' as $$
     or exists (
       select 1 from public.deals d
       join public.memberships m on m.company_id = d.receiver_company_id and m.user_id = auth.uid()
-      where d.post_id = p_post
-        and d.status in ('signed', 'scheduled', 'in_progress', 'awaiting_completion',
-                         'awaiting_settlement', 'settled', 'reviewed', 'disputed'))
+      where d.post_id = p_post and private.is_committed_status(d.status))
 $$;
 
 create function private.is_conversation_participant(p_conversation uuid) returns boolean
@@ -72,16 +70,41 @@ language sql stable security definer set search_path = '' as $$
       where cm.user_id = p_user and private.is_conversation_participant(cm.conversation_id))
 $$;
 
+/*
+  「约 N 公里」：从调用人自己公司的地址到帖子所在网格点的距离。5 公里以内四舍五入到整公里（最少 1），
+  再远按 5 公里一档。只用约 2 公里的网格点，不用精确位置；签约前前端只拿得到邮编和这个数。
+*/
+create function public.post_distance_km(p_post_id uuid, p_from_company_id uuid) returns int
+language sql stable security definer set search_path = '' as $$
+  select case when d < 4.5 then greatest(1, round(d)::int) else (round(d / 5) * 5)::int end
+  from (select extensions.st_distance(p.grid_location, c.location) / 1000 as d
+  from public.posts p
+  join public.companies c on c.id = p_from_company_id
+  where p.id = p_post_id
+    and private.is_member(p_from_company_id)
+    and c.verification_status = 'verified' -- 公司地址由服务端按 CVR 填，认证过的公司才有固定的参照点
+    and (p.status = 'open' or private.is_member(p.company_id))
+    and p.grid_location is not null and c.location is not null) x
+$$;
+
 revoke all on all functions in schema private from public;
 grant execute on function
   private.my_company_ids(), private.is_member(uuid), private.has_role(uuid, public.member_role[]),
   private.is_staff(), private.is_deal_party(uuid), private.can_see_post_private(uuid),
   private.is_conversation_participant(uuid), private.can_see_user(uuid),
-  private.valid_commission_terms(jsonb)
+  private.valid_commission_terms(jsonb), private.public_fields_ok(jsonb), private.deal_type_open(public.post_type)
 to anon, authenticated, service_role;
 
-revoke all on function public.transition_deal(uuid, public.deal_status, uuid, jsonb) from public, anon;
-grant execute on function public.transition_deal(uuid, public.deal_status, uuid, jsonb) to authenticated, service_role;
+revoke all on function public.transition_deal(uuid, public.deal_status, uuid, jsonb, text) from public, anon;
+grant execute on function public.transition_deal(uuid, public.deal_status, uuid, jsonb, text) to authenticated, service_role;
+revoke all on function public.express_interest(uuid, uuid, text) from public, anon;
+grant execute on function public.express_interest(uuid, uuid, text) to authenticated;
+revoke all on function public.submit_completion(uuid, numeric, uuid, jsonb) from public, anon;
+grant execute on function public.submit_completion(uuid, numeric, uuid, jsonb) to authenticated;
+revoke all on function public.mark_payment_sent(uuid, text, uuid) from public, anon;
+grant execute on function public.mark_payment_sent(uuid, text, uuid) to authenticated;
+revoke all on function public.post_distance_km(uuid, uuid) from public, anon;
+grant execute on function public.post_distance_km(uuid, uuid) to authenticated;
 
 -- ---------------------------------------------------------------- 先全部收回
 revoke all on all tables in schema public from anon, authenticated;
@@ -99,7 +122,7 @@ declare t text;
 begin
   foreach t in array array[
     'users', 'companies', 'memberships', 'platform_staff', 'categories', 'invites',
-    'posts', 'post_private_fields', 'post_interests', 'deals', 'deal_events', 'agreements', 'quotes',
+    'posts', 'post_private_fields', 'deals', 'deal_events', 'agreements', 'quotes',
     'deal_transitions', 'conversations', 'conversation_members', 'messages',
     'reviews', 'trust_scores', 'settlements', 'notifications', 'tender_signals', 'price_index'
   ] loop
@@ -145,7 +168,8 @@ grant select (id, cvr, name, address, postcode, city, location, service_postcode
               category_ids, founded_on, moms_registered, verification_status, verified_at,
               insurance_valid_until, logo_path, created_at)
   on public.companies to anon, authenticated;
-grant update (address, postcode, city, location, service_postcodes, category_ids, logo_path)
+-- 地址和坐标由服务端按 CVR 登记的地址填（第 2 步），客户端不能改：距离要有固定的参照点
+grant update (service_postcodes, category_ids, logo_path)
   on public.companies to authenticated;
 create policy companies_select_public on public.companies for select to anon, authenticated
   using (verification_status = 'verified');
@@ -192,16 +216,19 @@ create policy invites_insert on public.invites for insert to authenticated
       select 1 from public.posts p where p.id = invites.source_post_id and p.company_id = invites.inviter_company_id)));
 
 -- ---------------------------------------------------------------- posts
--- 精确位置和作者不公开；公开的是 approx_location（约 500 米网格）
+-- 签约前不露位置：精确坐标（location）、网格点（grid_location）、发帖人都不开放读取，连发帖公司自己也读不到坐标
+-- （位置只写不读）。前端拿到的只有邮编、区域名，和 post_distance_km 算出的「约 N 公里」。
 grant select (id, company_id, type, category_id, title, description, public_fields, photo_paths, region, postcode,
-              approx_location, starts_on, ends_on, commission_terms, budget_amount, currency, status, interest_count,
+              starts_on, ends_on, commission_terms, budget_amount, currency, end_customer_consent, status, interest_count,
               published_at, created_at, updated_at)
   on public.posts to anon, authenticated;
+-- 公开时间（published_at）、同意时间由服务端记，不在授权里
 grant insert (id, company_id, author_user_id, type, category_id, title, description, public_fields, photo_paths,
-              region, postcode, location, starts_on, ends_on, commission_terms, budget_amount, currency, status, published_at)
+              region, postcode, location, starts_on, ends_on, commission_terms, budget_amount, currency,
+              end_customer_consent, status)
   on public.posts to authenticated;
 grant update (category_id, title, description, public_fields, photo_paths, region, postcode, location,
-              starts_on, ends_on, commission_terms, budget_amount, status, published_at)
+              starts_on, ends_on, commission_terms, budget_amount, end_customer_consent, status)
   on public.posts to authenticated;
 create policy posts_select_open on public.posts for select to anon, authenticated
   using (status = 'open' and exists (
@@ -212,7 +239,8 @@ create policy posts_insert on public.posts for insert to authenticated
   with check (
     private.has_role(company_id, array['owner', 'admin', 'dispatcher']::public.member_role[])
     and author_user_id = auth.uid()
-    and status in ('draft', 'open'));
+    and status in ('draft', 'open')
+    and private.deal_type_open(type)); -- v1 只开转单和找分包
 create policy posts_update on public.posts for update to authenticated
   using (private.has_role(company_id, array['owner', 'admin', 'dispatcher']::public.member_role[]))
   with check (private.has_role(company_id, array['owner', 'admin', 'dispatcher']::public.member_role[]));
@@ -234,40 +262,20 @@ create policy post_private_update on public.post_private_fields for update to au
     select 1 from public.posts p where p.id = post_private_fields.post_id
       and private.has_role(p.company_id, array['owner', 'admin', 'dispatcher']::public.member_role[])));
 
--- ---------------------------------------------------------------- post_interests
-grant select, delete on public.post_interests to authenticated;
-grant insert (post_id, company_id, user_id, note) on public.post_interests to authenticated;
-create policy post_interests_select on public.post_interests for select to authenticated
-  using (private.is_member(company_id)
-      or exists (select 1 from public.posts p where p.id = post_interests.post_id and private.is_member(p.company_id))
-      or private.is_staff());
-create policy post_interests_insert on public.post_interests for insert to authenticated
-  with check (
-    user_id = auth.uid()
-    and private.has_role(company_id, array['owner', 'admin', 'dispatcher']::public.member_role[])
-    -- 子查询里的列一律写全表名：不写的话 company_id 会被解析成 p.company_id
-    and exists (select 1 from public.posts p
-                where p.id = post_interests.post_id and p.status = 'open' and p.company_id <> post_interests.company_id)
-    and exists (select 1 from public.companies c
-                where c.id = post_interests.company_id and c.verification_status = 'verified'));
-create policy post_interests_delete on public.post_interests for delete to authenticated
-  using (private.has_role(company_id, array['owner', 'admin', 'dispatcher']::public.member_role[]));
+-- 点感兴趣走 public.express_interest（建一笔洽谈中的合作），没有单独的「感兴趣」表
 
 -- ---------------------------------------------------------------- 合作：客户端只读，写入走服务端
+-- 每笔合作只有两家公司：发单方和这一家接单方。同帖的其他候选公司互相看不到。
 grant select on public.deals, public.deal_events, public.agreements, public.quotes to authenticated;
 create policy deals_select on public.deals for select to authenticated
   using (private.is_member(poster_company_id) or private.is_member(receiver_company_id) or private.is_staff());
 create policy deal_events_select on public.deal_events for select to authenticated
   using (private.is_deal_party(deal_id) or private.is_staff());
--- 协议和报价按「哪一家」可见：发单方看全部；接单候选人只看自己的，看不到竞争对手的
+-- 协议和报价跟着合作走：每笔合作只有发单方和这一家接单方两方，候选公司之间互相看不到
 create policy agreements_select on public.agreements for select to authenticated
-  using (private.is_member(receiver_company_id)
-      or exists (select 1 from public.deals d where d.id = agreements.deal_id and private.is_member(d.poster_company_id))
-      or private.is_staff());
+  using (private.is_deal_party(deal_id) or private.is_staff());
 create policy quotes_select on public.quotes for select to authenticated
-  using (private.is_member(issuer_company_id)
-      or exists (select 1 from public.deals d where d.id = quotes.deal_id and private.is_member(d.poster_company_id))
-      or private.is_staff());
+  using (private.is_deal_party(deal_id) or private.is_staff());
 
 grant select on public.deal_transitions to anon, authenticated;
 create policy deal_transitions_select on public.deal_transitions for select to anon, authenticated using (true);
@@ -299,7 +307,8 @@ create policy messages_insert on public.messages for insert to authenticated
                 where c.id = messages.conversation_id and messages.sender_company_id in (c.company_a_id, c.company_b_id)));
 
 -- ---------------------------------------------------------------- 评价、信用（公开）
-grant select on public.reviews to anon, authenticated;
+-- 公开评价不带合作编号：不然没选中的公司能把编号对上赢家
+grant select (id, reviewer_company_id, reviewee_company_id, score, body, created_at) on public.reviews to anon, authenticated;
 grant insert (deal_id, reviewer_company_id, reviewee_company_id, reviewer_user_id, score, body) on public.reviews to authenticated;
 create policy reviews_select on public.reviews for select to anon, authenticated using (true);
 create policy reviews_insert on public.reviews for insert to authenticated
@@ -336,5 +345,15 @@ do $$
 begin
   if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
     alter publication supabase_realtime add table public.messages, public.conversation_members, public.deals, public.notifications;
+  end if;
+end $$;
+
+-- ---------------------------------------------------------------- 定时任务
+-- 每小时跑一次：满 7 天没人确认的，自动确认完工、自动结清。Supabase 上有 pg_cron；本地测试没有就跳过。
+do $$
+begin
+  if exists (select 1 from pg_available_extensions where name = 'pg_cron') then
+    create extension if not exists pg_cron;
+    perform cron.schedule('tendernord-due-transitions', '17 * * * *', 'select private.run_due_transitions()');
   end if;
 end $$;

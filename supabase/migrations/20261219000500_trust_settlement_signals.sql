@@ -28,6 +28,10 @@ begin
        or (new.reviewer_company_id = v_deal.receiver_company_id and new.reviewee_company_id = v_deal.poster_company_id)) then
     raise exception 'review_parties_mismatch';
   end if;
+  -- 不能给自己也在的公司打分（一个人同时在两家公司时）
+  if exists (select 1 from public.memberships m where m.user_id = new.reviewer_user_id and m.company_id = new.reviewee_company_id) then
+    raise exception 'review_conflict_of_interest';
+  end if;
   return new;
 end $$;
 create trigger reviews_check before insert on public.reviews
@@ -39,8 +43,9 @@ language plpgsql security definer set search_path = '' as $$
 declare
   v_status public.deal_status;
 begin
-  -- 先锁住合作，两条评价同时写入时也只会有一次推进
-  select status into v_status from public.deals where id = new.deal_id for update;
+  -- 先锁住合作，两条评价同时写入时也只会有一次推进。
+  -- 用 no key update：评价行通过外键对合作持有 key share 锁，for update 会和它冲突、死锁
+  select status into v_status from public.deals where id = new.deal_id for no key update;
   if v_status = 'settled' and (select count(*) from public.reviews r where r.deal_id = new.deal_id) = 2 then
     perform private.apply_transition(new.deal_id, 'reviewed', 'system', null, null, jsonb_build_object('reason', 'both_reviewed'));
   end if;
@@ -59,24 +64,30 @@ create table public.trust_scores (
   computed_at timestamptz not null default now()
 );
 
--- settlements 结算：v0.1 只记账，v0.2 接 Stripe Connect
+-- settlements 结算：v0.1 只记账，v0.2 接 Stripe Connect。
+-- 进入「待结返佣/待付款」时由 private.apply_transition 生成。
+-- 两步：付款方点「已付」（必须填流水号或发票号）→ 收款方点「已收到」；7 天无人确认也没提异议，自动结清。
 create table public.settlements (
   id uuid primary key default gen_random_uuid(),
   deal_id uuid not null unique references public.deals (id) on delete restrict,
   payer_company_id uuid not null references public.companies (id) on delete restrict,
   payee_company_id uuid not null references public.companies (id) on delete restrict,
-  commission_amount numeric(12, 2) not null check (commission_amount >= 0), -- 应付返佣（或应付款），不含 moms
+  commission_amount numeric(12, 2) not null check (commission_amount >= 0), -- 应付返佣（或应付款），不含 moms；返佣按订单不含 moms 的金额算
   moms_amount numeric(12, 2) not null default 0 check (moms_amount >= 0),
   platform_fee numeric(12, 2) not null default 0 check (platform_fee >= 0),
   currency char(3) not null default 'DKK',
   due_on date not null,
   status public.settlement_status not null default 'pending',
   paid_at timestamptz,
-  payment_reference text,
+  payer_marked_paid_at timestamptz, -- 付款方点「已付」
+  payer_marked_paid_by uuid references public.users (id) on delete set null,
+  payment_reference text, -- 转账流水号或发票号
+  payee_confirmed_at timestamptz, -- 收款方点「已收到」（自动结清时为空）
   stripe_payment_intent_id text unique,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   check (payer_company_id <> payee_company_id),
+  check (payer_marked_paid_at is null or length(btrim(payment_reference)) between 3 and 100),
   check ((status = 'paid') = (paid_at is not null))
 );
 create index settlements_payer_idx on public.settlements (payer_company_id, status);
@@ -148,3 +159,50 @@ create table public.price_index (
   computed_at timestamptz not null default now(),
   unique (category_id, region, pricing_unit, month)
 );
+
+-- ---------------------------------------------------------------- 结算两步：付款方点「已付」
+/*
+  付款方点「已付」：必须填转账流水号或发票号。不改状态，只记字段；
+  收款方点「已收到」走 transition_deal(…, 'settled')；7 天没人确认也没提异议，定时任务自动结清。
+*/
+create function public.mark_payment_sent(p_deal_id uuid, p_reference text, p_acting_company_id uuid)
+returns public.settlements
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_deal public.deals;
+  v_settlement public.settlements;
+begin
+  -- 先确认调用人是这笔合作的一方，否则一律说找不到，不透露别人合作的状态
+  if not exists (select 1 from public.memberships m where m.user_id = auth.uid() and m.company_id = p_acting_company_id)
+     or not exists (select 1 from public.deals d where d.id = p_deal_id
+                    and p_acting_company_id in (d.poster_company_id, d.receiver_company_id)) then
+    raise exception 'deal_not_found';
+  end if;
+  if not exists (select 1 from public.memberships m where m.user_id = auth.uid() and m.company_id = p_acting_company_id
+                 and m.role in ('owner', 'admin')) then
+    raise exception 'role_not_allowed';
+  end if;
+  select * into v_deal from public.deals where id = p_deal_id for no key update;
+  if v_deal.status <> 'awaiting_settlement' then
+    raise exception 'not_awaiting_settlement';
+  end if;
+  if p_acting_company_id <> private.deal_payer(v_deal) then
+    raise exception 'actor_not_allowed';
+  end if;
+  if p_reference is null or length(btrim(p_reference)) not between 3 and 100 then
+    raise exception 'payment_reference_required';
+  end if;
+
+  update public.settlements
+     set payer_marked_paid_at = now(), payer_marked_paid_by = auth.uid(), payment_reference = btrim(p_reference)
+   where deal_id = p_deal_id and payer_marked_paid_at is null
+  returning * into v_settlement;
+  if not found then
+    raise exception 'payment_already_marked';
+  end if;
+
+  insert into public.deal_events (deal_id, actor_user_id, actor_company_id, acting_as, action, from_status, to_status, payload)
+  values (p_deal_id, auth.uid(), p_acting_company_id, 'payer', 'mark_payment_sent', 'awaiting_settlement', 'awaiting_settlement',
+          jsonb_build_object('reference', btrim(p_reference)));
+  return v_settlement;
+end $$;

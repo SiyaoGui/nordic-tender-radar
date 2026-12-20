@@ -1,4 +1,4 @@
-import type { DealStatus, DealType } from './statuses.js';
+import type { DealStatus, DealType, EndReason, PostStatus } from './statuses.js';
 
 /**
  * 状态名称和消息列表上的状态标签（中文）。丹麦语、英语在第 6 步放进 packages/i18n。
@@ -6,8 +6,17 @@ import type { DealStatus, DealType } from './statuses.js';
  */
 export type Side = 'poster' | 'receiver';
 
+/** 帖子在招募时（post_status = open）的「招募中」。发单方看自己的帖子，其他公司看别人的帖子。 */
+export function postStatusName(status: PostStatus): string {
+  return { draft: '草稿', open: '招募中', closed: '已关闭' }[status];
+}
+
+export function postStatusLabel(status: PostStatus, side: 'poster' | 'viewer'): string {
+  if (status === 'open') return side === 'poster' ? '等人感兴趣' : '可以点感兴趣';
+  return postStatusName(status);
+}
+
 const STATUS_NAMES: Record<DealStatus, string> = {
-  recruiting: '招募中',
   negotiating: '洽谈中',
   signed: '已签约',
   scheduled: '已排期',
@@ -22,7 +31,6 @@ const STATUS_NAMES: Record<DealStatus, string> = {
 };
 
 const SIDE_LABELS: Record<DealStatus, Record<Side, string>> = {
-  recruiting: { poster: '等人感兴趣', receiver: '可以点感兴趣' },
   negotiating: { poster: '待选定', receiver: '等对方选定' },
   signed: { poster: '等对方约时间', receiver: '待约上门时间' },
   scheduled: { poster: '待上门', receiver: '待上门' },
@@ -36,18 +44,33 @@ const SIDE_LABELS: Record<DealStatus, Record<Side, string>> = {
   disputed: { poster: '平台处理中', receiver: '平台处理中' },
 };
 
-/** 不是转单的合作：发单方付款给接单方，「待结返佣」换成「待付款」。 */
-const NON_REFERRAL_SETTLEMENT: { name: string; side: Record<Side, string> } = {
-  name: '待付款',
-  side: { poster: '待付款', receiver: '待收款' },
-};
+/** 标签需要的额外事实：结束原因、付款方是否已点「已付」。 */
+export interface LabelContext {
+  readonly endReason?: EndReason | null;
+  readonly paymentMarked?: boolean;
+}
 
 export function statusName(status: DealStatus, type: DealType): string {
-  if (status === 'awaiting_settlement' && type !== 'referral') return NON_REFERRAL_SETTLEMENT.name;
+  if (status === 'awaiting_settlement' && type !== 'referral') return '待付款';
   return STATUS_NAMES[status];
 }
 
-export function statusLabel(status: DealStatus, type: DealType, side: Side): string {
-  if (status === 'awaiting_settlement' && type !== 'referral') return NON_REFERRAL_SETTLEMENT.side[side];
+function settlementLabel(type: DealType, side: Side, paymentMarked: boolean): string {
+  const referral = type === 'referral';
+  // 转单：接单方付返佣；其他类型：发单方付款
+  const payer = (referral && side === 'receiver') || (!referral && side === 'poster');
+  const what = referral ? '返佣' : '款';
+  if (!paymentMarked) {
+    if (referral) return payer ? '待付返佣' : '待收返佣';
+    return payer ? '待付款' : '待收款';
+  }
+  return payer ? `已付${what}，等对方确认` : `对方已付${what}，待确认收到`;
+}
+
+export function statusLabel(status: DealStatus, type: DealType, side: Side, context: LabelContext = {}): string {
+  if (status === 'awaiting_settlement') return settlementLabel(type, side, context.paymentMarked ?? false);
+  if (status === 'closed' && context.endReason === 'other_company_selected' && side === 'receiver') {
+    return '已选定其他公司';
+  }
   return SIDE_LABELS[status][side];
 }

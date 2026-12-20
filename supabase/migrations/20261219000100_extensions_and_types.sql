@@ -19,14 +19,14 @@ create type public.post_type as enum
 
 create type public.post_status as enum ('draft', 'open', 'closed');
 
--- 合作状态：9 个主状态 + 3 个出口。与 packages/core 的 DEAL_STATUSES 顺序一致。
+-- 帖子状态：open 就是「招募中」。「招募中」只属于帖子，不属于合作。
+-- 合作状态：8 个主状态 + 3 个出口，从「洽谈中」开始。与 packages/core 的 DEAL_STATUSES 顺序一致。
 create type public.deal_status as enum (
-  'recruiting', 'negotiating', 'signed', 'scheduled', 'in_progress',
+  'negotiating', 'signed', 'scheduled', 'in_progress',
   'awaiting_completion', 'awaiting_settlement', 'settled', 'reviewed',
   'closed', 'cancelled', 'disputed'
 );
 
-create type public.agreement_kind as enum ('commission', 'long_term');
 create type public.quote_status as enum ('sent', 'accepted', 'rejected', 'countered', 'expired');
 create type public.message_kind as enum ('text', 'image', 'file', 'location', 'card', 'system');
 create type public.card_kind as enum ('quote', 'agreement', 'schedule', 'completion', 'settlement', 'review');
@@ -42,16 +42,35 @@ begin
   return new;
 end $$;
 
--- 返佣条件的格式：{"kind":"percent","value":10,"base":"job_amount_ex_moms","due_days":14}
---                或 {"kind":"fixed","value":1500,"currency":"DKK","due_days":14}
+-- 返佣条件的格式：{"kind":"percent","value":10,"base":"job_amount_ex_moms"}
+--                或 {"kind":"fixed","value":1500,"currency":"DKK"}
+-- 返佣一律按订单不含 moms 的金额算，base 只能是 job_amount_ex_moms（或不写）。付款期限在协议上，不在这里。
+-- 只允许这几个键；固定额最多 1 000 000、两位小数。与 packages/core 的 validCommissionTerms 一致。
+-- 注意整个表达式包在 coalesce(…, false) 里：缺键时 SQL 会算出 NULL，而 CHECK 把 NULL 当成通过。
 create function private.valid_commission_terms(t jsonb) returns boolean
 language sql immutable set search_path = '' as $$
-  select t is null or (
+  select t is null or coalesce(
     jsonb_typeof(t) = 'object'
     and t->>'kind' in ('percent', 'fixed')
     and jsonb_typeof(t->'value') = 'number'
     and (t->>'value')::numeric > 0
-    and (t->>'kind' <> 'percent' or (t->>'value')::numeric <= 100)
-    and (t->'due_days' is null or (jsonb_typeof(t->'due_days') = 'number' and (t->>'due_days')::int between 0 and 365))
-  )
+    and round((t->>'value')::numeric, 2) = (t->>'value')::numeric
+    and case t->>'kind'
+      when 'percent' then (t->>'value')::numeric <= 100
+        and (t->'base' is null or t->>'base' = 'job_amount_ex_moms')
+        and (select bool_and(k in ('kind', 'value', 'base')) from jsonb_object_keys(t) k)
+      when 'fixed' then (t->>'value')::numeric <= 1000000
+        and (t->'currency' is null or t->>'currency' = 'DKK')
+        and (select bool_and(k in ('kind', 'value', 'currency')) from jsonb_object_keys(t) k)
+    end,
+    false)
+$$;
+
+-- 应付返佣（不含 moms）：按订单不含 moms 的金额算，四舍五入到 øre。与 core 的 computeCommission 一致。
+create function private.commission_amount(t jsonb, job_amount_ex_moms numeric) returns numeric
+language sql immutable set search_path = '' as $$
+  select case t->>'kind'
+    when 'percent' then round(job_amount_ex_moms * (t->>'value')::numeric / 100, 2)
+    when 'fixed' then round((t->>'value')::numeric, 2)
+  end
 $$;

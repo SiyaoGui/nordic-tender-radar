@@ -19,13 +19,33 @@ $$;
 create function pg_temp.force_status(p_deal uuid, p_status public.deal_status) returns void language plpgsql as $$
 begin
   perform set_config('tendernord.in_transition', 'on', true);
-  update public.deals set status = p_status where id = p_deal;
+  update public.deals
+     set status = p_status,
+         end_reason = case p_status when 'closed' then 'expired' when 'cancelled' then 'other' end,
+         agreement_id = case when private.is_committed_status(p_status)
+                             then coalesce(agreement_id, private.deal_signable_agreement(deals)) end
+   where id = p_deal;
   perform set_config('tendernord.in_transition', 'off', true);
 end $$;
+-- 协议条款原文（测试用占位文字，键和 core 的 REQUIRED_CLAUSES 一致）
+create function pg_temp.clauses() returns jsonb language sql as $$
+  select jsonb_agg(jsonb_build_object('key', k, 'text', 'test')) from unnest(private.required_agreement_clauses()) k
+$$;
+-- 插一份双方老板都同意了的协议
+create function pg_temp.agree(p_deal uuid, p_template text, p_receiver uuid, p_poster_user uuid, p_receiver_user uuid,
+                              p_terms jsonb default '{"kind":"percent","value":10}') returns uuid
+language sql as $$
+  insert into public.agreements (deal_id, template, receiver_company_id, commission_terms, clauses,
+                                 poster_accepted_at, poster_accepted_by, receiver_accepted_at, receiver_accepted_by)
+  values (p_deal, p_template, p_receiver, case when p_template = 'referral_v1' then p_terms end, pg_temp.clauses(),
+          now(), p_poster_user, now(), p_receiver_user)
+  returning id
+$$;
 
 -- 迁移关掉了 PUBLIC 的默认执行权，测试辅助函数要显式授权
 grant execute on function pg_temp.login(uuid), pg_temp.login_service(), pg_temp.login_anon(), pg_temp.logout(),
-  pg_temp.force_status(uuid, public.deal_status) to public;
+  pg_temp.force_status(uuid, public.deal_status), pg_temp.clauses(),
+  pg_temp.agree(uuid, text, uuid, uuid, uuid, jsonb) to public;
 
 insert into auth.users (id, email, raw_user_meta_data) values
   ('a0000000-0000-0000-0000-000000000001', 'a-owner@example.test', '{"display_name":"A Owner"}'),
@@ -41,7 +61,8 @@ insert into auth.users (id, email, raw_user_meta_data) values
 insert into public.companies (id, cvr, name, postcode, city, verification_status, verified_at, stripe_account_id, location) values
   ('aaaaaaaa-0000-0000-0000-000000000000', '11111111', 'A Rengøring ApS', '2200', 'København N', 'verified', now(), 'acct_A',
    extensions.st_setsrid(extensions.st_makepoint(12.55, 55.69), 4326)::extensions.geography),
-  ('bbbbbbbb-0000-0000-0000-000000000000', '22222222', 'B Gulv ApS', '2400', 'København NV', 'verified', now(), 'acct_B', null),
+  ('bbbbbbbb-0000-0000-0000-000000000000', '22222222', 'B Gulv ApS', '2400', 'København NV', 'verified', now(), 'acct_B',
+   extensions.st_setsrid(extensions.st_makepoint(12.52, 55.71), 4326)::extensions.geography),
   ('cccccccc-0000-0000-0000-000000000000', '33333333', 'C Maler ApS', '8000', 'Aarhus C', 'verified', now(), null, null),
   ('dddddddd-0000-0000-0000-000000000000', '44444444', 'D Ny ApS', '5000', 'Odense C', 'pending', null, null, null);
 
@@ -58,17 +79,18 @@ insert into public.memberships (user_id, company_id, role) values
 insert into public.platform_staff (user_id, role) values ('50000000-0000-0000-0000-000000000001', 'support');
 
 -- A 的转单帖：DK Service 接不了地板打磨，转给地板公司，返佣 10%
-insert into public.posts (id, company_id, author_user_id, type, category_id, title, region, postcode, commission_terms, status, published_at) values
+insert into public.posts (id, company_id, author_user_id, type, category_id, title, region, postcode, commission_terms,
+                          end_customer_consent, status, published_at) values
   ('99999999-0000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0000-000000000000', 'a0000000-0000-0000-0000-000000000001',
    'referral', (select id from public.categories where slug = 'flooring'), 'Gulvafslibning 80 m2, Nørrebro', 'Nørrebro', '2200',
-   '{"kind":"percent","value":10,"base":"job_amount_ex_moms","due_days":14}', 'open', now()),
+   '{"kind":"percent","value":10,"base":"job_amount_ex_moms"}', true, 'open', now()),
   ('99999999-0000-0000-0000-000000000002', 'aaaaaaaa-0000-0000-0000-000000000000', 'a0000000-0000-0000-0000-000000000001',
    'subcontract', (select id from public.categories where slug = 'painting'), 'Malerarbejde, 3 lejligheder', 'Østerbro', '2100',
-   null, 'open', now()),
+   null, false, 'open', now()),
   ('99999999-0000-0000-0000-000000000003', 'aaaaaaaa-0000-0000-0000-000000000000', 'a0000000-0000-0000-0000-000000000001',
-   'referral', null, 'Kladde', null, null, null, 'draft', null),
+   'referral', null, 'Kladde', null, null, null, false, 'draft', null),
   ('99999999-0000-0000-0000-000000000004', 'dddddddd-0000-0000-0000-000000000000', 'd0000000-0000-0000-0000-000000000001',
-   'subcontract', null, 'Uverificeret firma', null, null, null, 'open', now());
+   'subcontract', null, 'Uverificeret firma', null, null, null, false, 'open', now());
 
 update public.posts set location = extensions.st_setsrid(extensions.st_makepoint(12.5512345, 55.6912345), 4326)::extensions.geography
  where id = '99999999-0000-0000-0000-000000000001';
@@ -76,9 +98,9 @@ update public.posts set location = extensions.st_setsrid(extensions.st_makepoint
 insert into public.post_private_fields (post_id, end_customer_name, end_customer_phone, street_address) values
   ('99999999-0000-0000-0000-000000000001', 'Lise Jensen', '+45 12 34 56 78', 'Jagtvej 1, 3. tv');
 
--- 合作：referral 转单，subcontract 分包
-insert into public.deals (id, post_id, type, poster_company_id, commission_terms) values
+-- 合作：B 对 A 的转单帖（d1）和分包帖（d2）各点了感兴趣
+insert into public.deals (id, post_id, type, poster_company_id, receiver_company_id, commission_terms) values
   ('de000000-0000-0000-0000-000000000001', '99999999-0000-0000-0000-000000000001', 'referral',
-   'aaaaaaaa-0000-0000-0000-000000000000', '{"kind":"percent","value":10,"due_days":14}'),
+   'aaaaaaaa-0000-0000-0000-000000000000', 'bbbbbbbb-0000-0000-0000-000000000000', '{"kind":"percent","value":10}'),
   ('de000000-0000-0000-0000-000000000002', '99999999-0000-0000-0000-000000000002', 'subcontract',
-   'aaaaaaaa-0000-0000-0000-000000000000', null);
+   'aaaaaaaa-0000-0000-0000-000000000000', 'bbbbbbbb-0000-0000-0000-000000000000', null);

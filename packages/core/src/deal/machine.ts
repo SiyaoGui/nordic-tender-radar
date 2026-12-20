@@ -1,11 +1,20 @@
-import { isDealStatus, isTerminal, type DealStatus, type DealType, type MemberRole } from './statuses.js';
+import {
+  END_REASONS,
+  isDealStatus,
+  isTerminal,
+  type DealStatus,
+  type DealType,
+  type EndReason,
+  type MemberRole,
+} from './statuses.js';
 import { findRule, TRANSITIONS, type ActorKind, type GuardName, type TransitionRule } from './transitions.js';
 
+/** 一笔合作就是一对公司：发单方和点了感兴趣的接单方。 */
 export interface DealSnapshot {
   readonly type: DealType;
   readonly status: DealStatus;
   readonly posterCompanyId: string;
-  readonly receiverCompanyId: string | null;
+  readonly receiverCompanyId: string;
 }
 
 /** 操作人：某家公司的某个成员，或平台运营，或服务端自动任务。 */
@@ -18,6 +27,8 @@ export type Actor =
 export interface DealFacts {
   readonly termsAgreed: boolean;
   readonly finalAmountSet: boolean;
+  readonly autoConfirmDue: boolean;
+  readonly autoSettleDue: boolean;
 }
 
 export type TransitionError =
@@ -27,7 +38,8 @@ export type TransitionError =
   | { readonly code: 'transition_not_allowed' }
   | { readonly code: 'actor_not_allowed'; readonly allowed: readonly ActorKind[] }
   | { readonly code: 'role_not_allowed'; readonly allowed: readonly MemberRole[] }
-  | { readonly code: 'guard_failed'; readonly guard: GuardName };
+  | { readonly code: 'guard_failed'; readonly guard: GuardName }
+  | { readonly code: 'invalid_reason'; readonly reason: string };
 
 export type TransitionResult =
   | {
@@ -41,12 +53,12 @@ export type TransitionResult =
   | { readonly ok: false; readonly error: TransitionError };
 
 /** 付钱的一方：转单是接单方付返佣，其他类型是发单方付款。 */
-export function payerCompanyId(deal: DealSnapshot): string | null {
+export function payerCompanyId(deal: DealSnapshot): string {
   return deal.type === 'referral' ? deal.receiverCompanyId : deal.posterCompanyId;
 }
 
 /** 收钱的一方。 */
-export function payeeCompanyId(deal: DealSnapshot): string | null {
+export function payeeCompanyId(deal: DealSnapshot): string {
   return deal.type === 'referral' ? deal.posterCompanyId : deal.receiverCompanyId;
 }
 
@@ -54,26 +66,32 @@ export function payeeCompanyId(deal: DealSnapshot): string | null {
 export function actorKinds(deal: DealSnapshot, actor: Actor): ActorKind[] {
   if (actor.kind === 'platform') return ['platform'];
   if (actor.kind === 'system') return ['system'];
-  const kinds: ActorKind[] = [];
   const id = actor.companyId;
+  const kinds: ActorKind[] = [];
   if (id === deal.posterCompanyId) kinds.push('poster');
-  if (deal.receiverCompanyId !== null && id === deal.receiverCompanyId) kinds.push('receiver');
-  if (deal.receiverCompanyId !== null) {
-    if (id === payerCompanyId(deal)) kinds.push('payer');
-    if (id === payeeCompanyId(deal)) kinds.push('payee');
-  }
+  if (id === deal.receiverCompanyId) kinds.push('receiver');
+  if (id === payerCompanyId(deal)) kinds.push('payer');
+  if (id === payeeCompanyId(deal)) kinds.push('payee');
   return kinds;
 }
 
-function guardHolds(guard: GuardName, deal: DealSnapshot, facts: DealFacts): boolean {
+function guardHolds(guard: GuardName, facts: DealFacts): boolean {
   switch (guard) {
-    case 'receiver_chosen':
-      return deal.receiverCompanyId !== null && deal.receiverCompanyId !== deal.posterCompanyId;
     case 'terms_agreed':
       return facts.termsAgreed;
     case 'final_amount_set':
       return facts.finalAmountSet;
+    case 'auto_confirm_due':
+      return facts.autoConfirmDue;
+    case 'auto_settle_due':
+      return facts.autoSettleDue;
   }
+}
+
+/** 结束原因是否可以用在这个目标状态上、由以这个身份操作的人填写。 */
+export function reasonAllowed(to: DealStatus, reason: string, actingAs: ActorKind): boolean {
+  const entry = END_REASONS.find((r) => r.status === to && r.reason === reason);
+  return entry !== undefined && (entry.by as readonly string[]).includes(actingAs);
 }
 
 function check(rule: TransitionRule, deal: DealSnapshot, actor: Actor, facts: DealFacts): TransitionResult {
@@ -85,24 +103,37 @@ function check(rule: TransitionRule, deal: DealSnapshot, actor: Actor, facts: De
   if (actor.kind === 'company' && !rule.memberRoles.includes(actor.memberRole)) {
     return { ok: false, error: { code: 'role_not_allowed', allowed: rule.memberRoles } };
   }
-  for (const guard of rule.guards) {
-    if (!guardHolds(guard, deal, facts)) return { ok: false, error: { code: 'guard_failed', guard } };
+  const guards = actingAs === 'system' ? [...rule.guards, ...rule.systemGuards] : rule.guards;
+  for (const guard of guards) {
+    if (!guardHolds(guard, facts)) return { ok: false, error: { code: 'guard_failed', guard } };
   }
   return { ok: true, from: rule.from, to: rule.to, action: rule.action, actingAs };
 }
 
 /**
  * 纯函数：判断这次状态变化能不能做。不改任何东西，不查库。
- * 服务端函数 public.transition_deal 做同样的检查，规则表由 TRANSITIONS 生成。
+ * 服务端函数 private.apply_transition 做同样的检查，规则表由 TRANSITIONS 生成。
  */
-export function transition(deal: DealSnapshot, to: unknown, actor: Actor, facts: DealFacts): TransitionResult {
+export function transition(
+  deal: DealSnapshot,
+  to: unknown,
+  actor: Actor,
+  facts: DealFacts,
+  reason?: EndReason | string,
+): TransitionResult {
   if (!isDealStatus(deal.status)) return { ok: false, error: { code: 'unknown_status', status: deal.status } };
   if (!isDealStatus(to)) return { ok: false, error: { code: 'unknown_status', status: to } };
   if (deal.status === to) return { ok: false, error: { code: 'same_status' } };
   if (isTerminal(deal.status)) return { ok: false, error: { code: 'from_terminal' } };
   const rule = findRule(deal.status, to);
   if (rule === undefined) return { ok: false, error: { code: 'transition_not_allowed' } };
-  return check(rule, deal, actor, facts);
+  const result = check(rule, deal, actor, facts);
+  if (!result.ok) return result;
+  const isEnd = to === 'closed' || to === 'cancelled';
+  if (reason !== undefined && (!isEnd || !reasonAllowed(to, reason, result.actingAs))) {
+    return { ok: false, error: { code: 'invalid_reason', reason } };
+  }
+  return result;
 }
 
 /** 这个操作人现在能把这笔合作推到哪些状态，用来决定显示哪些按钮。 */
