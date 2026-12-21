@@ -35,20 +35,12 @@ export async function setLocale(form: FormData): Promise<void> {
 export async function sendLoginEmail(_: EmailState, form: FormData): Promise<EmailState> {
   const email = field(form, 'email').toLowerCase();
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return { error: 'invalid_email', email };
-  const store = await cookies();
-  // 每次请求都会换掉这个 cookie，连没发出去的也换；发信失败时要放回去，不然上一封邮件里的链接就打不开了
-  const verifiers = store.getAll().filter((c) => c.name.startsWith('sb-') && c.name.endsWith('-code-verifier'));
   const { error } = await (await auth()).signInWithOtp({
     email,
     options: { shouldCreateUser: true, data: { locale: await currentLocale() }, emailRedirectTo: `${env.siteUrl()}/auth/callback` },
   });
-  if (error) {
-    for (const { name, value } of verifiers) {
-      store.set(name, value, { httpOnly: true, secure: env.siteUrl().startsWith('https:'), sameSite: 'lax', path: '/', maxAge: 34560000 });
-    }
-    return { error: sendError(error), email };
-  }
-  store.set(LOGIN_EMAIL_COOKIE, email, {
+  if (error) return { error: sendError(error), email };
+  (await cookies()).set(LOGIN_EMAIL_COOKIE, email, {
     httpOnly: true, secure: env.siteUrl().startsWith('https:'), sameSite: 'lax', path: '/login', maxAge: 900,
   });
   redirect('/login/check');
