@@ -6,6 +6,7 @@
   python3 supabase/scripts/cloud.py push --dry-run    在一个事务里试跑还没推的迁移，然后回滚
   python3 supabase/scripts/cloud.py push              正式推：每个迁移一个事务，成功后记到迁移历史
   python3 supabase/scripts/cloud.py test              在云端跑 tests/database（每个文件一个事务，跑完回滚）
+  python3 supabase/scripts/cloud.py auth              把登录设置和邮件模板（supabase/templates）推到云端
 
 项目 ref 从 supabase/project-ref 读，或用环境变量 SUPABASE_PROJECT_REF。
 令牌：Claude Code 云端会话由网络代理自动带上；在自己电脑上运行时设环境变量 SUPABASE_ACCESS_TOKEN。
@@ -42,12 +43,16 @@ def query(sql: str) -> list[dict]:
     一次请求里的多条语句是一个隐式事务：全部成功才提交，任何一条出错就整个作废。
     所以 SQL 里不写 begin/commit，免得出错时把没关闭的事务留在连接池里。
     """
+    return call("POST", "database/query", {"query": sql})
+
+
+def call(method: str, path: str, body: dict) -> object:
     headers = {"Content-Type": "application/json", "User-Agent": "tendernord-cloud-script"}
     token = os.environ.get("SUPABASE_ACCESS_TOKEN")
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(f"{API}/{project_ref()}/database/query", method="POST", headers=headers,
-                                 data=json.dumps({"query": sql}).encode())
+    req = urllib.request.Request(f"{API}/{project_ref()}/{path}", method=method, headers=headers,
+                                 data=json.dumps(body).encode())
     try:
         with urllib.request.urlopen(req, timeout=110) as resp:
             return json.load(resp)
@@ -220,6 +225,45 @@ def test() -> None:
     sys.exit(1 if failed or before != after else 0)
 
 
+# ---------------------------------------------------------------- 登录设置
+# 登录邮件跳回来时允许的网址。部署测试地址后加到这里
+REDIRECT_URLS = ["http://localhost:3000/auth/callback"]
+
+
+def patch_auth(want: dict) -> None:
+    got = call("PATCH", "config/auth", want)
+    wrong = [k for k, v in want.items() if got.get(k) != v]
+    if wrong:
+        sys.exit("这些设置没有生效：" + ", ".join(wrong))
+
+
+def auth() -> None:
+    """登录只用邮件，不用密码。邮件模板换成验证码要先在 Supabase 后台接上自己的发信服务（SMTP）。"""
+    patch_auth({
+        "external_email_enabled": True,
+        "mailer_autoconfirm": False,
+        "mailer_otp_length": 8,
+        "mailer_otp_exp": 900,
+        # 网站从服务器发请求，要按访客自己的 IP 限次数，不然一个人刷就能挡住所有人
+        "security_sb_forwarded_for_enabled": True,
+        "uri_allow_list": ",".join(REDIRECT_URLS),
+    })
+    print("登录设置已推到云端")
+    html = (ROOT / "templates" / "login_code.html").read_text()
+    subject = ('{{ if .Data }}{{ if eq (print .Data.locale) "en" }}Your login code{{ else if eq (print .Data.locale) "zh" }}登录验证码'
+               '{{ else }}Din loginkode{{ end }}{{ else }}Din loginkode{{ end }}')
+    try:
+        patch_auth({
+            "mailer_subjects_confirmation": subject,
+            "mailer_subjects_magic_link": subject,
+            "mailer_templates_confirmation_content": html,
+            "mailer_templates_magic_link_content": html,
+        })
+        print("验证码邮件模板已推到云端")
+    except QueryError as exc:
+        print(f"邮件模板没推上去，先用默认的链接邮件：{exc}")
+
+
 if __name__ == "__main__":
     args = sys.argv[1:]
     try:
@@ -229,6 +273,8 @@ if __name__ == "__main__":
             push(dry_run=len(args) == 2)
         elif args == ["test"]:
             test()
+        elif args == ["auth"]:
+            auth()
         else:
             sys.exit(__doc__)
     except QueryError as exc:

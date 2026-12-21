@@ -6,8 +6,8 @@ import {
   type DealType,
   type EndReason,
   type MemberRole,
-} from './statuses.js';
-import { findRule, TRANSITIONS, type ActorKind, type GuardName, type TransitionRule } from './transitions.js';
+} from './statuses';
+import { findRule, TRANSITIONS, type ActorKind, type GuardName, type TransitionRule } from './transitions';
 
 /** 一笔合作就是一对公司：发单方和点了感兴趣的接单方。 */
 export interface DealSnapshot {

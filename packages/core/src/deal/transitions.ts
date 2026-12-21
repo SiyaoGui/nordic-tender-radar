@@ -1,4 +1,4 @@
-import type { DealStatus, MemberRole } from './statuses.js';
+import type { DealStatus, MemberRole } from './statuses';
 
 /**
  * 谁在操作。poster/receiver 是固定的发单方、接单方；

@@ -9,8 +9,8 @@
  *
  * 草稿：条款文字上线前要请律师或 IVSR 过一遍（见架构文档「合规与信任」），这不是法律意见。
  */
-import { computeCommission, DEFAULT_PAYMENT_DUE_DAYS, type CommissionTerms } from '../deal/commission.js';
-import type { DealType } from '../deal/statuses.js';
+import { computeCommission, DEFAULT_PAYMENT_DUE_DAYS, type CommissionTerms } from '../deal/commission';
+import type { DealType } from '../deal/statuses';
 
 export type AgreementLocale = 'da' | 'en' | 'zh';
 export type AgreementTemplateId = 'referral_v1' | 'subcontract_v1';

@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { SQL_BEGIN, SQL_END, TRANSITIONS, rulesSql } from '../src/index.js';
+import { SQL_BEGIN, SQL_END, TRANSITIONS, rulesSql } from '../src/index';
 
 const MIGRATIONS = join(import.meta.dirname, '../../../supabase/migrations');
 

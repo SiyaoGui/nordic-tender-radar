@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeCommission, validCommissionTerms } from '../src/index.js';
+import { computeCommission, validCommissionTerms } from '../src/index';
 
 /** 这几组数字在 supabase/tests/database/02_state_machine.test.sql 里用数据库函数再算一遍，结果必须一样。 */
 export const SHARED_CASES: Array<[string, Parameters<typeof computeCommission>[0], number, number]> = [

@@ -1,7 +1,7 @@
-import { AGREEMENT_TEMPLATES, REQUIRED_CLAUSES } from '../agreements/templates.js';
-import { COMMISSION_BASE } from './commission.js';
-import { COMMITTED_STATUSES, DEAL_TIMERS, END_REASONS, MAX_DEALS_PER_COMPANY_PER_POST, TERMINAL_STATUSES } from './statuses.js';
-import { TRANSITIONS } from './transitions.js';
+import { AGREEMENT_TEMPLATES, REQUIRED_CLAUSES } from '../agreements/templates';
+import { COMMISSION_BASE } from './commission';
+import { COMMITTED_STATUSES, DEAL_TIMERS, END_REASONS, MAX_DEALS_PER_COMPANY_PER_POST, TERMINAL_STATUSES } from './statuses';
+import { TRANSITIONS } from './transitions';
 
 export const SQL_BEGIN = '-- BEGIN GENERATED: deal rules (pnpm gen:sql)';
 export const SQL_END = '-- END GENERATED: deal rules';

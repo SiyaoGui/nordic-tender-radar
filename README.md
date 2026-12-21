@@ -7,21 +7,21 @@
 
 | 板块 | 目录 | 状态 |
 | --- | --- | --- |
-| **合作平台 v0.1**（新） | `apps/` `packages/` `supabase/` | 第 1 步完成：目录、数据库迁移、行级安全、状态机、协议模板、返佣计算 |
+| **合作平台 v0.1**（新） | `apps/` `packages/` `supabase/` | 第 1 步完成：数据库、行级安全、状态机、协议模板、返佣计算。第 2 步完成：老板用邮箱登录，按 CVR 注册公司（[说明](architecture/step2-notes.md)），还没部署到测试地址 |
 | **以前的工作：北欧招标雷达** | [`legacy/tender-radar/`](legacy/tender-radar/README.md)，生成的网站在 `docs/` | 仍在运行，每天从 TED 更新；数据管线会被平台的「招标信号」沿用 |
 
 ## 合作平台
 
 ```text
 apps/
-  tendernord-web/   Next.js：公开页、企业工作台、运营后台（第 2 步起）
+  tendernord-web/   Next.js：公开页、企业工作台、运营后台（已有：登录、注册公司）
   tendernord-app/   Expo App（第一个关口之后）
   dkservice-web/    以后的 DK Service 平台（如果决定共用底座）
 packages/
   core/             类型、状态机、状态标签、返佣计算、协议模板（之后加表单校验、信用规则）
   chat/             消息列表和会话的逻辑（第 5 步）
-  api/              网站和 App 共用的数据接口（第 2 步起）
-  i18n/             丹麦语、英语、中文（第 6 步）
+  api/              网站和 App 共用的数据接口（已有：CVR 查询）
+  i18n/             界面文字：丹麦语、英语、中文
 supabase/
   migrations/       数据表、行级安全、服务端状态函数
   tests/            pgTAP 数据库测试

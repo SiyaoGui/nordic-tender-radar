@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEAL_STATUSES, DEAL_TYPES, postStatusLabel, statusLabel, statusName, type DealStatus } from '../src/index.js';
+import { DEAL_STATUSES, DEAL_TYPES, postStatusLabel, statusLabel, statusName, type DealStatus } from '../src/index';
 
 /** 架构文档「合作状态机」一节的表格，逐字照抄。「招募中」那一行现在属于帖子。 */
 const DOC_TABLE: Array<[string, DealStatus, string, string]> = [

@@ -1,0 +1,7 @@
+{{ $l := "da" }}{{ if .Data }}{{ if eq (print .Data.locale) "en" }}{{ $l = "en" }}{{ else if eq (print .Data.locale) "zh" }}{{ $l = "zh" }}{{ end }}{{ end }}
+<div style="font-family:Helvetica,Arial,sans-serif;font-size:16px;line-height:1.5;color:#14213d;max-width:480px">
+  <p>{{ if eq $l "en" }}Your login code for Tendernord:{{ else if eq $l "zh" }}你的 Tendernord 登录验证码：{{ else }}Din loginkode til Tendernord:{{ end }}</p>
+  <p style="font-size:32px;font-weight:700;letter-spacing:4px;margin:16px 0">{{ .Token }}</p>
+  <p>{{ if eq $l "en" }}Enter it on the page where you asked for it. The code works once and expires after 15 minutes.{{ else if eq $l "zh" }}请回到刚才的页面输入。验证码只能用一次，15 分钟内有效。{{ else }}Skriv den på siden, hvor du bad om den. Koden virker én gang og udløber efter 15 minutter.{{ end }}</p>
+  <p style="color:#5a6478">{{ if eq $l "en" }}Did not ask for a code? You can ignore this email.{{ else if eq $l "zh" }}没有申请过验证码？忽略这封邮件就好。{{ else }}Har du ikke bedt om en kode? Så kan du se bort fra denne mail.{{ end }}</p>
+</div>

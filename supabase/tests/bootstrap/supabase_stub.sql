@@ -10,7 +10,9 @@ create schema auth;
 grant usage on schema auth to anon, authenticated, service_role;
 create table auth.users (
   id uuid primary key default gen_random_uuid(),
-  email text unique,
+  email varchar(255) unique,
+  email_confirmed_at timestamptz,
+  last_sign_in_at timestamptz,
   raw_user_meta_data jsonb not null default '{}',
   raw_app_meta_data jsonb not null default '{}',
   created_at timestamptz not null default now()

@@ -1,4 +1,4 @@
-import type { Actor, DealFacts, DealSnapshot, DealStatus, DealType, MemberRole } from '../src/index.js';
+import type { Actor, DealFacts, DealSnapshot, DealStatus, DealType, MemberRole } from '../src/index';
 
 export const POSTER = 'company-poster';
 export const RECEIVER = 'company-receiver';

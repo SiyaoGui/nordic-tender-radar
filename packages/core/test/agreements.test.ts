@@ -5,7 +5,7 @@ import {
   renderAgreement,
   templateForDealType,
   type AgreementLocale,
-} from '../src/index.js';
+} from '../src/index';
 
 const LOCALES: AgreementLocale[] = ['zh', 'da', 'en'];
 

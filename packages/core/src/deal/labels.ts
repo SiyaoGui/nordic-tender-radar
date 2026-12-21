@@ -1,4 +1,4 @@
-import type { DealStatus, DealType, EndReason, PostStatus } from './statuses.js';
+import type { DealStatus, DealType, EndReason, PostStatus } from './statuses';
 
 /**
  * 状态名称和消息列表上的状态标签（中文）。丹麦语、英语在第 6 步放进 packages/i18n。

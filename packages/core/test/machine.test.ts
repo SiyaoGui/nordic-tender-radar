@@ -20,8 +20,8 @@ import {
   transition,
   type Actor,
   type DealStatus,
-} from '../src/index.js';
-import { ALL_FACTS, NO_FACTS, POSTER, RECEIVER, deal, outsider, platform, poster, receiver, system } from './fixtures.js';
+} from '../src/index';
+import { ALL_FACTS, NO_FACTS, POSTER, RECEIVER, deal, outsider, platform, poster, receiver, system } from './fixtures';
 
 /**
  * 独立写下的期望：允许的全部状态变化。不从 TRANSITIONS 推出来，
