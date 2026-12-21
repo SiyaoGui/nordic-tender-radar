@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# 在一个临时 Postgres 16（带 PostGIS、pgTAP）上跑全部迁移和数据库测试。
-# 需要：postgresql-16、postgresql-16-postgis-3、postgresql-16-pgtap。
+# 在一个临时 Postgres（带 PostGIS、pgTAP）上跑全部迁移和数据库测试。云端是 17，CI 也用 17；本地 16 或 17 都行。
+# 需要：postgresql-N、postgresql-N-postgis-3、postgresql-N-pgtap。
 # 用 Supabase CLI 的话可以直接 `supabase start && supabase test db`，测试文件兼容。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PGBIN="${PGBIN:-/usr/lib/postgresql/16/bin}"
+PGBIN="${PGBIN:-$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)}"
 PORT="${PGPORT_TEST:-54329}"
 WORK="$(mktemp -d)"
 chmod 777 "$WORK"

@@ -32,7 +32,7 @@ legacy/             以前的工作
 
 ### 本地运行
 
-需要 Node 22、pnpm 10；数据库测试还要 Postgres 16 + PostGIS + pgTAP（或 Supabase CLI）。
+需要 Node 22、pnpm 10；数据库测试还要 Postgres 16 或 17 + PostGIS + pgTAP（或 Supabase CLI）。
 
 ```bash
 pnpm install
@@ -60,15 +60,25 @@ pnpm gen:sql
 
 ### Supabase 项目
 
-云端项目放欧盟区（法兰克福 `eu-central-1` 或斯德哥尔摩 `eu-north-1`）。建好后：
+云端项目 `tendernord` 在欧盟区斯德哥尔摩（`eu-north-1`），ref 是 `ktuyhfrmxlrqhlsziwxz`，记在 `supabase/project-ref`。它在一个只放 Tendernord 的 Supabase 组织里，和 DK Service 分开。
+
+迁移和云端测试都走 Supabase 的管理接口，不需要数据库密码。在自己电脑上运行时，先把访问令牌放进环境变量 `SUPABASE_ACCESS_TOKEN`。
 
 ```bash
-supabase link --project-ref <项目 ref>
+python3 supabase/scripts/cloud.py push --dry-run
 ```
 
 ```bash
-supabase db push
+python3 supabase/scripts/cloud.py push
 ```
+
+```bash
+python3 supabase/scripts/cloud.py test
+```
+
+`push --dry-run` 试跑后回滚；`test` 在云端跑全部数据库测试，每个文件一个事务，跑完作废，不留数据。迁移历史和 Supabase CLI 用同一张表，也可以改用 `supabase db push`。
+
+**已经推到云端的迁移不能再改**，要改就新加一个迁移文件。
 
 注意：Supabase 默认给 `anon`、`authenticated` 开放 public 里所有新表的全部权限。迁移 6 先全部收回、再按列授予，并改了默认权限；以后每加一张表，都要在迁移里显式开 RLS 和授权。
 

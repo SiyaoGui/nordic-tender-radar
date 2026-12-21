@@ -26,9 +26,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Install Postgres 16 with PostGIS and pgTAP
+      - name: Install Postgres 17 with PostGIS and pgTAP (same major version as the cloud project)
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq postgresql-16 postgresql-16-postgis-3 postgresql-16-pgtap
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq postgresql-17 postgresql-17-postgis-3 postgresql-17-pgtap
       - name: Migrations, row-level security and state machine tests
-        run: sudo -E bash supabase/scripts/test-local.sh
+        run: sudo PGBIN=/usr/lib/postgresql/17/bin bash supabase/scripts/test-local.sh
