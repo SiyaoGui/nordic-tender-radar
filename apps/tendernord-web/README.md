@@ -4,7 +4,7 @@ Next.js 网站。第 2 步做到这里：老板用邮箱登录，填 CVR 带出�
 
 ## 本地运行
 
-复制 `.env.example` 成 `.env.development.local` 并填好（不要用 `.env.local`，打包时会把密钥带进去），再运行：
+复制 `.env.example` 成 `.dev.vars` 并填好，再运行。不要另建 `.env` 开头的文件，打包时会把里面的密钥带进部署包：
 
 ```bash
 pnpm --filter @tendernord/web dev
