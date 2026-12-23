@@ -1,4 +1,4 @@
-name: Update website (legacy tender radar)
+name: Update website
 
 on:
   schedule:
